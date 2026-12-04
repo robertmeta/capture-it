@@ -42,6 +42,8 @@ public enum CLI {
       --locale LOCALE        Default: en-US
       --duration SECONDS     Stop automatically; otherwise q or Ctrl-C stops and saves
       --no-transcribe        Record audio without speech recognition
+      --no-split             Process the original combined meeting
+      --split-on-silence     Split on five-minute quiet gaps without consulting AI
       --no-fluid             Skip automatic FluidAudio speaker labeling
       --ai AGENT             Override the saved provider (codex, claude, agy, openai, off)
       --ai-model MODEL       Override the provider model for this run
@@ -68,9 +70,9 @@ public enum CLI {
     Press ? to type a question. Enter sends current transcript text to the question hook. Esc cancels.
     Repeated q never cancels finishing work. Escape has no stop action.
     FluidAudio runs before explicit hooks unless you place it explicitly yourself.
-    Installed AI enrichment sends transcript text to the selected CLI provider.
+    Installed AI enrichment sends transcript text to the selected provider.
     First interactive use saves a provider choice. --no-ai keeps built-in processing local.
-    Enrichment recovers supported missed meeting splits under SESSION/meetings/.
+    The splitter runs before speaker analysis. Recovered meetings appear under SESSION/meetings/.
     CAPTURE_IT_AGENT_BIN overrides the AI executable. No audio is attached.
     Explicit hooks run your code and may use remote agents.
     Exit: 0 complete, 1 recording/usage failure, 2 saved audio/partial transcript or output.
@@ -198,7 +200,7 @@ public enum CLI {
             process.waitUntilExit()
             return process.terminationStatus
         case "record":
-            try args.validate(allowed: ["--format", "--home", "--no-review", "--app", "--out", "--mic", "--locale", "--duration", "--no-transcribe", "--no-fluid", "--base-url", "--ai", "--ai-model", "--no-ai", "--hook", "--hook-timeout", "--query-hook", "--title"], positionals: 0...Int.max)
+            try args.validate(allowed: ["--format", "--home", "--no-review", "--app", "--out", "--mic", "--locale", "--duration", "--no-transcribe", "--no-split", "--split-on-silence", "--no-fluid", "--base-url", "--ai", "--ai-model", "--no-ai", "--hook", "--hook-timeout", "--query-hook", "--title"], positionals: 0...Int.max)
             let hooks = try args.hookOptions(home: home)
             guard let container = RecordingContainer(rawValue: args.values["--format"] ?? "m4a") else {
                 throw CaptureError.message("--format must be m4a or wav")
@@ -237,21 +239,23 @@ public enum CLI {
             options.numberFirstMeeting = exact == nil
             return try await Sessions.record(options)
         case "transcribe":
-            try args.validate(allowed: ["--home", "--out", "--locale", "--no-review", "--no-fluid", "--base-url", "--ai", "--ai-model", "--no-ai", "--hook", "--hook-timeout"], positionals: 1...1)
+            try args.validate(allowed: ["--home", "--out", "--locale", "--no-review", "--no-split", "--split-on-silence", "--no-fluid", "--base-url", "--ai", "--ai-model", "--no-ai", "--hook", "--hook-timeout"], positionals: 1...1)
             let hooks = try args.hookOptions(home: home)
             return try await Sessions.transcribe(session: URL(fileURLWithPath: args.positionals[0]), output: args.values["--out"].map { URL(fileURLWithPath: $0) }, locale: args.values["--locale"] ?? "en-US", hooks: hooks)
         case "hooks", "enrich":
-            try args.validate(allowed: ["--home", "--no-review", "--base-url", "--ai", "--ai-model", "--no-ai", "--hook", "--hook-timeout", "--transcript", "--no-fluid", "--run"], positionals: 1...1)
+            try args.validate(allowed: ["--home", "--no-review", "--base-url", "--ai", "--ai-model", "--no-ai", "--hook", "--hook-timeout", "--transcript", "--no-split", "--split-on-silence", "--no-fluid", "--run"], positionals: 1...1)
             var hooks = try args.hookOptions(home: home, required: true, enrich: command == "enrich")
             if command == "enrich" {
                 guard args.values["--transcript"] == nil else { throw CaptureError.message("Use hooks --transcript to analyze a replacement transcript before enrichment") }
-                hooks.speakerRun = try HookRunner.selectSpeakerRun(session: URL(fileURLWithPath: args.positionals[0]), run: args.values["--run"])
+                if let run = args.values["--run"] {
+                    hooks.speakerRun = try HookRunner.selectSpeakerRun(session: URL(fileURLWithPath: args.positionals[0]), run: run)
+                }
             } else if args.values["--run"] != nil { throw CaptureError.message("--run is for enrich or speakers") }
             let stop = StopSignal()
             stop.state.beginDraining()
             let session = URL(fileURLWithPath: args.positionals[0])
             let run = try await HookRunner.run(session: session, transcriptDirectory: args.values["--transcript"].map { URL(fileURLWithPath: $0) }, options: hooks, shutdown: stop.state)
-            try HookRunner.reviewIfInteractive(session: session, run: run.speakerRun, options: hooks, shutdown: stop.state)
+            try run.review(options: hooks, shutdown: stop.state)
             return run.complete ? 0 : 2
         default: throw CaptureError.message("Unknown command \(command). Run capture-it --help.")
         }
@@ -280,7 +284,7 @@ private struct Arguments {
                     hooks.append(arguments[index]); index += 1; continue
                 }
                 guard values[value] == nil, !flags.contains(value) else { throw CaptureError.message("Repeated option \(value)") }
-                if value == "--json" || value == "--no-transcribe" || value == "--no-fluid" || value == "--list" || value == "--match" || value == "--no-review" || value == "--no-ai" { flags.insert(value) }
+                if value == "--json" || value == "--no-transcribe" || value == "--no-fluid" || value == "--no-split" || value == "--split-on-silence" || value == "--list" || value == "--match" || value == "--no-review" || value == "--no-ai" { flags.insert(value) }
                 else {
                     index += 1
                     guard index < arguments.count, !arguments[index].hasPrefix("--") else { throw CaptureError.message("Missing value for \(value)") }
@@ -321,12 +325,25 @@ private struct Arguments {
             let position = fluid.flatMap { target in executables.firstIndex { $0.resolvingSymlinksInPath() == target.resolvingSymlinksInPath() } }.map { $0 + 1 } ?? 0
             executables.insert(ai, at: position)
         }
+        let silenceOnly = flags.contains("--split-on-silence")
+        if silenceOnly && (flags.contains("--no-split") || values["--run"] != nil) {
+            throw CaptureError.message("--split-on-silence conflicts with --no-split and --run")
+        }
+        if silenceOnly && InstalledHooks.splitter() == nil { throw CaptureError.message("Missing capture-it-split helper. Run make install.") }
+        if let splitter = InstalledHooks.splitter(), !flags.contains("--no-split"), values["--run"] == nil,
+           silenceOnly || (agent != "off" && (explicitlySelected || InstalledHooks.ai() != nil)),
+           !executables.contains(where: { $0.resolvingSymlinksInPath() == splitter.resolvingSymlinksInPath() }) {
+            executables.insert(splitter, at: 0)
+        }
         if required || values["--hook-timeout"] != nil {
             guard !executables.isEmpty else { throw CaptureError.message("Install FluidAudio with make setup, or supply --hook EXECUTABLE") }
         }
         let raw = values["--hook-timeout"] ?? (fluid == nil ? "300" : "900")
         guard let timeout = Double(raw) else { throw CaptureError.message("--hook-timeout must be a positive finite number") }
         var options = HookOptions(executables: executables, timeout: timeout)
+        options.reuseSpeakerAnalysis = enrich
+        options.silenceOnly = silenceOnly
+        options.usePublishedParts = !flags.contains("--no-split")
         options.home = home
         options.agent = agent
         options.aiModel = settings.model

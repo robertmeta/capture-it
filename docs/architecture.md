@@ -117,7 +117,10 @@ stdout never participates in the transcript tee; failures preserve capture and
 continue the chain, while interruption cancels the group and skips remaining
 hooks. The standalone `hooks` command can retry on saved artifacts. See
 [hook contract](hooks.md) and [decision](adr/0007-explicit-post-session-hooks.md).
+The split hook precedes speaker processing. The core measures quiet gaps locally
+and publishes playable child sessions. The remaining hooks run once per child.
 Provider-specific behavior and speaker enrichment stay outside the core.
+[Meeting split order](adr/0019-split-before-speaker-analysis.md).
 See [installed FluidAudio selection](adr/0010-installed-fluid-hook.md).
 
 A foreground terminal observer reads `n` and `q` without Enter on a separate nonblocking

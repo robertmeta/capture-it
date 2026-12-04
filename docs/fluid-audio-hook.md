@@ -65,7 +65,8 @@ capture-it hooks ~/Documents/capture-it/recordings/teams-2026-11-25-01 --transcr
 ```
 
 After setup, the CLI discovers `capture-it-fluid` beside its own executable.
-It adds this first-party helper before your explicit hooks. An explicitly
+The meeting splitter runs first. Each recovered meeting gets its own speaker analysis and review.
+By default, the CLI adds FluidAudio before your explicit hooks. An explicitly
 listed copy keeps your chosen order and is not added twice. `--no-fluid`
 disables automatic selection, including on `transcribe` and `hooks`; explicit
 hooks still run. With FluidAudio installed, the default timeout per hook is

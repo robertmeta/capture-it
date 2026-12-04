@@ -316,7 +316,7 @@ public enum Sessions {
         do {
             let run = try await HookRunner.run(session: session, transcriptDirectory: directory, options: hooks, shutdown: stop.state)
             hooksComplete = run.complete
-            try HookRunner.reviewIfInteractive(session: session, run: run.speakerRun, options: hooks, shutdown: stop.state)
+            try run.review(options: hooks, shutdown: stop.state)
         }
         catch { issues.add("Post-session hooks failed: \(error)") }
         if imported {

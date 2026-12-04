@@ -1,5 +1,7 @@
-"""Text-only transports for capture-it question and enrichment hooks."""
+"""Shared text-only provider and transcript handling for capture-it AI hooks."""
 import json
+import math
+import unicodedata
 import os
 from pathlib import Path
 import subprocess
@@ -153,3 +155,113 @@ def live_chunks(kind, binary, model, prompt, cwd):
                 yield chunk
         if proc.wait() or not complete:
             raise ValueError(f"{kind} did not complete its answer. Check authentication and model access.")
+
+
+def fail(message):
+    raise ValueError(message)
+
+
+def clean(value, maximum=4000):
+    if not isinstance(value, str) or len(value) > maximum or any(unicodedata.category(c) == "Cc" and c not in "\n\t" for c in value):
+        fail("AI response contains invalid text")
+    return value.strip()
+
+
+def object_schema(properties):
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
+STRING = {"type": "string"}
+STRINGS = {"type": "array", "items": STRING}
+EVIDENCE = object_schema({"phraseIndex": {"type": "integer"}, "quote": STRING})
+
+
+def phrases_for(event, analysis=None):
+    source = analysis / "speaker-transcript.jsonl" if analysis else None
+    if source is None or not source.exists():
+        source = Path(event["segments"]) if event.get("segments") else None
+        analysis = None
+    rows = []
+    if source:
+        with source.open() as stream:
+            for index, line in enumerate(stream):
+                raw = json.loads(line)
+                p = raw["phrase"] if analysis else raw
+                start, duration = p["start"], p["duration"]
+                if not all(isinstance(v, (int, float)) and math.isfinite(v) and v >= 0 for v in [start, duration]):
+                    fail("Transcript contains an invalid timestamp")
+                rows.append({"index": index, "start": start, "end": start + duration, "text": p["text"],
+                             "speakers": raw["speakers"] if analysis else [],
+                             "attribution": raw["attribution"] if analysis else "unknown"})
+    elif event.get("transcript"):
+        # Notes remain possible for old text-only exports, without voice/name guesses.
+        for index, text in enumerate(Path(event["transcript"]).read_text().splitlines()):
+            rows.append({"index": index, "start": 0, "end": 0, "text": text, "speakers": [], "attribution": "unknown"})
+    return rows, source
+
+
+def batches(rows, limit=40000):
+    """Bound each prompt and retain nearby context across boundaries; never truncate."""
+    current = []
+    size = 0
+    for row in rows:
+        length = len(json.dumps(row, ensure_ascii=False))
+        if length > limit:
+            fail("One transcript phrase exceeds the AI prompt limit; split the transcript before enrichment")
+        if current and size + length > limit:
+            yield current
+            current = current[-2:]
+            size = sum(len(json.dumps(r, ensure_ascii=False)) for r in current)
+            if size + length > limit:
+                current = []
+                size = 0
+        current.append(row)
+        size += length
+    if current:
+        yield current
+
+
+def cited_phrase(citation, by_index):
+    index = citation["phraseIndex"]
+    if type(index) is not int or index not in by_index:
+        fail("AI cited a phrase outside the supplied transcript chunk")
+    quote = clean(citation["quote"])
+    row = by_index[index]
+    if not quote or quote not in row["text"]:
+        fail("AI evidence quote does not occur in its cited phrase")
+    return row, quote
+
+
+def selection():
+    kind = os.environ.get("CAPTURE_IT_AI", "codex")
+    defaults = {"codex": "gpt-6.2-sol", "claude": "haiku", "agy": "gemini-4-hydrogen-low", "openai": None}
+    if kind not in defaults:
+        fail("Select codex, claude, agy or openai for AI processing")
+    model = os.environ.get("CAPTURE_IT_AI_MODEL") or defaults[kind]
+    if not model:
+        fail("Configure the model served by the OpenAI-compatible endpoint")
+    binary = None if kind == "openai" else agent_binary(kind)
+    return kind, binary, model
+
+def structured_response(provider, prompt, schema, workspace):
+    """Return a saved-meeting response using only supplied text in a private workspace."""
+    kind, binary, model = provider
+    if kind == "openai":
+        return "".join(endpoint(prompt, model, False))
+    if not binary:
+        fail(f"AI executable missing. Install/authenticate {kind} or set CAPTURE_IT_AGENT_BIN.")
+    if kind == "agy":
+        return "".join(live_chunks(kind, binary, model, prompt, workspace))
+    if kind == "codex":
+        schema_path = workspace / "schema.json"
+        schema_path.write_text(json.dumps(schema))
+        response = workspace / "response.json"
+        response.unlink(missing_ok=True)
+        command = [binary, "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--color", "never",
+                   "--output-schema", str(schema_path), "--output-last-message", str(response), "--model", model, "-"]
+    else:
+        command = [binary, "--print", "--tools", "", "--disable-slash-commands", "--model", model]
+    completed = subprocess.run(command, input=prompt, text=True, cwd=workspace, stdout=subprocess.PIPE)
+    if completed.returncode:
+        fail(f"AI CLI exited {completed.returncode}; original recording retained")
+    return response.read_text() if kind == "codex" and response.exists() else completed.stdout

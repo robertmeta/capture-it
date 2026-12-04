@@ -31,6 +31,7 @@ help:
 
 build:
 	swift build -c release
+	install -m 755 hooks/meeting-split.py .build/release/capture-it-split
 	install -m 755 hooks/ai-enrich.py .build/release/capture-it-query
 	install -m 644 hooks/capture_it_providers.py .build/release/
 	codesign --force --sign - --identifier com.robertmeta.capture-it .build/release/capture-it
@@ -38,6 +39,7 @@ build:
 install: build
 	mkdir -p "$(BINDIR)"
 	install -m 755 .build/release/capture-it "$(BINDIR)/capture-it"
+	install -m 755 hooks/meeting-split.py "$(BINDIR)/capture-it-split"
 	install -m 755 hooks/ai-enrich.py "$(BINDIR)/capture-it-ai"
 	install -m 644 hooks/capture_it_providers.py "$(BINDIR)/"
 	@printf 'Installed %s\n' "$(BINDIR)/capture-it"

@@ -9,6 +9,9 @@ public struct HookOptions: Sendable {
     var baseURL: String?
     var aiModel: String?
     var speakerRun: String?
+    var reuseSpeakerAnalysis = false
+    var usePublishedParts = true
+    var silenceOnly = false
     var home: URL?
     var promptForSpeakers = true
     public var timeout: Double
@@ -47,6 +50,12 @@ enum InstalledHooks {
         return FileManager.default.fileExists(atPath: hook.path) ? hook : nil
     }
 
+    static func splitter(beside executable: URL? = Bundle.main.executableURL) -> URL? {
+        guard let executable else { return nil }
+        let hook = executable.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("capture-it-split")
+        return FileManager.default.fileExists(atPath: hook.path) ? hook : nil
+    }
+
     static func fluid(beside executable: URL? = Bundle.main.executableURL) -> URL? {
         guard let executable else { return nil }
         let hook = executable.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("capture-it-fluid")
@@ -56,8 +65,14 @@ enum InstalledHooks {
 
 /// A review always targets the exact analysis created by this invocation.
 struct HookRun {
-    let complete: Bool
-    var speakerRun: String?
+    var complete: Bool
+    var reviews: [(session: URL, run: String)] = []
+
+    func review(options: HookOptions, shutdown: ShutdownState) throws {
+        for target in reviews {
+            if try !HookRunner.reviewIfInteractive(session: target.session, run: target.run, options: options, shutdown: shutdown) { break }
+        }
+    }
 }
 
 /// Versioned file handoff. Paths are absolute; absent transcript artifacts are nil.
@@ -75,6 +90,8 @@ struct HookEvent: Codable {
     let recordingStatus: String
     let transcriptionStatus: String
     var meeting: MeetingMetadata? = nil
+    var splitOnSilenceOnly: Bool? = nil
+    var quietGapsBeforePhrase: [Int: Double]? = nil
 
     static func load(session: URL, transcriptDirectory: URL?) throws -> HookEvent {
         let directory = session.standardizedFileURL
@@ -112,6 +129,7 @@ struct HookResult: Codable {
     var exitCode: Int32?
     var terminationSignal: Int32?
     var message: String?
+    var meetingDirectories: [String]?
     var duration: Double = 0
     let outputDirectory: String
 }
@@ -124,6 +142,19 @@ enum HookRunner {
         try options.validate()
         // On a forced recording exit, do not wait for or inspect partial text.
         let input = shutdown.interrupted ? nil : try HookEvent.load(session: session, transcriptDirectory: transcriptDirectory)
+        let splitter = InstalledHooks.splitter()?.resolvingSymlinksInPath()
+        var executables = options.executables.filter { $0.resolvingSymlinksInPath() != splitter }
+        let selectedSplitter = executables.count != options.executables.count
+        let original = options.speakerRun == nil && !FileManager.default.fileExists(atPath: session.appendingPathComponent("split-source.json").path)
+        if original, options.usePublishedParts, let input {
+            let parts = try MeetingSplitter.publishedParts(session: session, input: input)
+            if !parts.isEmpty {
+                diagnostic("Reusing \(parts.count) recovered meetings in \(session.path)")
+                return await runParts(parts, executables: executables, options: options, shutdown: shutdown)
+            }
+        }
+        if original, selectedSplitter, let splitter { executables.insert(splitter, at: 0) }
+        guard !executables.isEmpty else { return HookRun(complete: true) }
         let runDirectory = session.standardizedFileURL.appendingPathComponent("hooks/\(UUID().uuidString)")
         try privateDirectory(runDirectory)
         let inputURL = runDirectory.appendingPathComponent("input.json")
@@ -131,27 +162,39 @@ enum HookRunner {
         struct Report: Encodable { let version = 1; let results: [HookResult] }
         var results: [HookResult] = []
         var speakerRun: String? = options.speakerRun
+        var needsSpeakerSelection = options.reuseSpeakerAnalysis && speakerRun == nil
         let fluid = InstalledHooks.fluid()?.resolvingSymlinksInPath()
         let hint = shutdown.requested ? "Ctrl-C cancels remaining hooks" : "capture continues"
         diagnostic("Post-session hooks → \(runDirectory.path); \(hint)")
-        for (index, executable) in options.executables.enumerated() {
+        for (index, executable) in executables.enumerated() {
+            let detecting = executable.resolvingSymlinksInPath() == splitter
+            if !shutdown.interrupted, !detecting, needsSpeakerSelection {
+                speakerRun = try selectSpeakerRun(session: session, run: nil)
+                needsSpeakerSelection = false
+            }
             let output = runDirectory.appendingPathComponent(String(format: "%03d", index + 1))
             try privateDirectory(output)
+            var parts: [URL] = []
             var result = HookResult(executable: executable.path, status: "skipped", outputDirectory: output.path)
             if shutdown.interrupted {
                 result.message = "User interrupted; saved audio retained"
             } else {
-                diagnostic("Running hook \(index + 1)/\(options.executables.count): \(executable.path)")
+                diagnostic("Running hook \(index + 1)/\(executables.count): \(executable.path)")
                 let began = Date()
                 do {
+                    if detecting, var event = input {
+                        event.splitOnSilenceOnly = options.silenceOnly
+                        event.quietGapsBeforePhrase = try MeetingSplitter.quietGaps(in: event, cancelled: { shutdown.interrupted })
+                        try atomicJSON(event, at: inputURL)
+                    }
                     result = try await execute(executable: executable, input: inputURL, event: input!, output: output,
                                                timeout: options.timeout, home: options.home, agent: options.agent,
                                                model: options.aiModel, baseURL: options.baseURL, speakerRun: speakerRun, shutdown: shutdown)
-                    let report = output.appendingPathComponent("meeting-boundaries.json")
-                    if result.status == "complete", executable.resolvingSymlinksInPath() == InstalledHooks.availableAI()?.resolvingSymlinksInPath(),
-                       FileManager.default.fileExists(atPath: report.path) {
-                        try MeetingSplitter.apply(session: session, transcriptDirectory: transcriptDirectory, report: report,
-                                                  cancelled: { shutdown.interrupted })
+                    if detecting, result.status == "complete" {
+                        parts = try MeetingSplitter.apply(session: session, transcriptDirectory: transcriptDirectory,
+                                                          report: output.appendingPathComponent("meeting-boundaries.json"),
+                                                          cancelled: { shutdown.interrupted })
+                        result.meetingDirectories = parts.map(\.path)
                     }
                 } catch {
                     result.status = shutdown.interrupted ? "interrupted" : "failed"
@@ -165,8 +208,30 @@ enum HookRunner {
             results.append(result)
             try atomicJSON(Report(results: results), at: runDirectory.appendingPathComponent("result.json"))
             diagnostic("Hook \(index + 1): \(result.status)\(result.message.map { "; \($0)" } ?? "")")
+            if !parts.isEmpty {
+                return await runParts(parts, executables: Array(executables.dropFirst(index + 1)), options: options, shutdown: shutdown)
+            }
         }
-        return HookRun(complete: results.allSatisfy { $0.status == "complete" }, speakerRun: speakerRun)
+        return HookRun(complete: results.allSatisfy { $0.status == "complete" },
+                       reviews: speakerRun.map { [(session, $0)] } ?? [])
+    }
+
+    private static func runParts(_ parts: [URL], executables: [URL], options: HookOptions, shutdown: ShutdownState) async -> HookRun {
+        var downstream = options
+        downstream.executables = executables
+        downstream.speakerRun = nil
+        var combined = HookRun(complete: true)
+        for part in parts {
+            do {
+                let child = try await run(session: part, options: downstream, shutdown: shutdown)
+                combined.complete = combined.complete && child.complete
+                combined.reviews += child.reviews
+            } catch {
+                combined.complete = false
+                diagnostic("Processing failed for \(part.path): \(error)")
+            }
+        }
+        return combined
     }
 
     private static func execute(executable: URL, input: URL, event: HookEvent, output: URL, timeout: Double, home: URL?, agent: String?, model: String?, baseURL: String?, speakerRun: String?, shutdown: ShutdownState) async throws -> HookResult {

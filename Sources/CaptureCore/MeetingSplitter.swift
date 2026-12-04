@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import CryptoKit
 import Darwin
@@ -26,13 +27,100 @@ enum MeetingSplitter {
         let segmentsFile: String
     }
 
-    static func apply(session: URL, transcriptDirectory: URL?, report: URL, cancelled: () -> Bool = { false }) throws {
+    /// Seconds of locally verified quiet before a transcript phrase. Keys are zero-based phrase indices.
+    static func quietGaps(in event: HookEvent, cancelled: () -> Bool) throws -> [Int: Double] {
+        guard event.recordingStatus == "complete", event.transcriptComplete == true,
+              let segments = event.segments else { return [:] }
+        let decoder = JSONDecoder()
+        let lines = try Data(contentsOf: URL(fileURLWithPath: segments)).split(separator: 10)
+        let minimum: Double = 300
+        var previousEnd: Double?
+        var candidates: [(index: Int, start: Double, end: Double)] = []
+        for (index, line) in lines.enumerated() {
+            let phrase = try decoder.decode(Segment.self, from: line)
+            if let previousEnd, phrase.start - previousEnd >= minimum {
+                candidates.append((index, previousEnd, phrase.start))
+            }
+            previousEnd = max(previousEnd ?? 0, phrase.start + phrase.duration)
+        }
+        guard !candidates.isEmpty else { return [:] }
+        let manifest = try decoder.decode(Manifest.self, from: Data(contentsOf: URL(fileURLWithPath: event.sessionManifest)))
+        guard let chunk = manifest.chunks.first else { throw CaptureError.message("Missing audio chunk for silence detection") }
+        let audio = try AVAudioFile(forReading: URL(fileURLWithPath: event.wav), commonFormat: .pcmFormatFloat32, interleaved: false)
+        let format = audio.processingFormat
+        let rate = format.sampleRate
+        guard let capacity = AVAudioFrameCount(exactly: rate.rounded()), capacity > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity),
+              let channels = buffer.floatChannelData else { throw CaptureError.message("Cannot allocate silence detection buffer") }
+        var gaps: [Int: Double] = [:]
+        for gap in candidates {
+            guard let start = Int64(exactly: ((gap.start - chunk.start) * rate).rounded()),
+                  let end = Int64(exactly: ((gap.end - chunk.start) * rate).rounded()),
+                  start >= 0, end > start, end <= audio.length else { continue }
+            audio.framePosition = start
+            var quietFrames: Int64 = 0
+            while audio.framePosition < end {
+                if cancelled() { throw CaptureError.message("Silence detection cancelled") }
+                try audio.read(into: buffer, frameCount: AVAudioFrameCount(min(Int64(capacity), end - audio.framePosition)))
+                guard buffer.frameLength > 0 else { throw CaptureError.message("Unexpected end of audio during silence detection") }
+                // Require quiet on every channel, including the microphone. RMS 0.005 is about -46 dBFS.
+                let quiet = (0..<Int(format.channelCount)).allSatisfy { channel in
+                    var rms: Float = 0
+                    vDSP_rmsqv(channels[channel], 1, &rms, vDSP_Length(buffer.frameLength))
+                    return rms <= 0.005
+                }
+                if quiet { quietFrames += Int64(buffer.frameLength) }
+            }
+            if Double(quietFrames) >= 0.95 * Double(end - start) {
+                gaps[gap.index] = Double(end - start) / rate
+            }
+        }
+        return gaps
+    }
+
+    /// Reuse only a published split of the same audio and transcript, including sets from older versions.
+    static func publishedParts(session: URL, input: HookEvent) throws -> [URL] {
+        let destination = session.appendingPathComponent("meetings")
+        let marker = destination.appendingPathComponent("split.json")
+        guard FileManager.default.fileExists(atPath: marker.path) else { return [] }
+        let plan = try JSONDecoder().decode(Plan.self, from: Data(contentsOf: marker))
+        let file = URL(fileURLWithPath: input.wav)
+        guard plan.version == 1, input.recordingStatus == "complete", input.transcriptComplete == true,
+              let segments = input.segments, plan.file == file.lastPathComponent,
+              plan.audioModified == (try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate),
+              plan.transcriptSHA256 == (try transcriptHash(Data(contentsOf: URL(fileURLWithPath: segments)))),
+              plan.frames.count >= 3, plan.frames.first == 0,
+              plan.frames.last == (try AVAudioFile(forReading: file)).length,
+              zip(plan.frames, plan.frames.dropFirst()).allSatisfy(<) else {
+            throw CaptureError.message("Existing split does not match the current recording and transcript at \(destination.path)")
+        }
+        return try checkedParts(plan, at: destination)
+    }
+
+    private static func transcriptHash(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func checkedParts(_ plan: Plan, at destination: URL) throws -> [URL] {
+        try (1..<plan.frames.count).map { index in
+            let part = destination.appendingPathComponent(String(format: "%02d", index))
+            let saved = try HookEvent.load(session: part, transcriptDirectory: nil)
+            guard saved.transcriptComplete == true, saved.transcript != nil, saved.segments != nil,
+                  FileManager.default.fileExists(atPath: part.appendingPathComponent("split-source.json").path) else {
+                throw CaptureError.message("Existing split is incomplete at \(part.path)")
+            }
+            return part
+        }
+    }
+
+    @discardableResult static func apply(session: URL, transcriptDirectory: URL?, report: URL,
+                                         cancelled: () -> Bool = { false }) throws -> [URL] {
         let fm = FileManager.default
-        if fm.fileExists(atPath: session.appendingPathComponent("split-source.json").path) { return }
+        if fm.fileExists(atPath: session.appendingPathComponent("split-source.json").path) { return [] }
         let decoder = JSONDecoder()
         let proposal = try decoder.decode(Report.self, from: Data(contentsOf: report))
         guard proposal.version == 1 else { throw CaptureError.message("Unsupported meeting boundaries version") }
-        guard !proposal.boundaries.isEmpty else { return }
+        guard !proposal.boundaries.isEmpty else { return [] }
         let event = try HookEvent.load(session: session, transcriptDirectory: transcriptDirectory)
         guard event.recordingStatus == "complete", event.transcriptComplete == true, let segments = event.segments else {
             throw CaptureError.message("Meeting splits require complete audio and a finalized timestamped transcript")
@@ -68,20 +156,13 @@ enum MeetingSplitter {
         guard let modified = try source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else {
             throw CaptureError.message("Cannot identify source audio for meeting split")
         }
-        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let hash = transcriptHash(data)
         let plan = Plan(version: 1, file: chunk.file, audioModified: modified, transcriptSHA256: hash, frames: frameCuts)
         let destination = session.appendingPathComponent("meetings")
-        func existing() throws {
+        func existing() throws -> [URL] {
             let stored = try decoder.decode(Plan.self, from: Data(contentsOf: destination.appendingPathComponent("split.json")))
             guard stored == plan else { throw CaptureError.message("A different split already exists at \(destination.path)") }
-            for index in 1..<frameCuts.count {
-                let part = destination.appendingPathComponent(String(format: "%02d", index))
-                let saved = try HookEvent.load(session: part, transcriptDirectory: nil)
-                guard saved.transcriptComplete == true, saved.transcript != nil, saved.segments != nil,
-                      fm.fileExists(atPath: part.appendingPathComponent("split-source.json").path) else {
-                    throw CaptureError.message("Existing split is incomplete at \(part.path)")
-                }
-            }
+            return try checkedParts(plan, at: destination)
         }
         if fm.fileExists(atPath: destination.path) { return try existing() }
         let staging = session.appendingPathComponent(".splitting-\(UUID())")
@@ -125,6 +206,7 @@ enum MeetingSplitter {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
         diagnostic("Recovered \(frameCuts.count - 1) meetings in \(destination.path)")
+        return try checkedParts(plan, at: destination)
     }
 
     private static func copyAudio(_ audio: AVAudioFile, frames: Int64, directory: URL, wav: Bool, cancelled: () -> Bool) throws -> Chunk {

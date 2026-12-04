@@ -136,7 +136,6 @@ func processMeeting(_ meeting: MeetingRecording, started: Bool, failed: Bool, ho
                     shutdown: ShutdownState, after previous: Task<ProcessedMeeting, Never>?) -> Task<ProcessedMeeting, Never> {
     Task {
         var status: Int32 = 0
-        var run: String?
         var finalized = false
         do {
             if try await !meeting.finish(started: started, failed: failed, shutdown: shutdown) { status = 1 }
@@ -145,16 +144,15 @@ func processMeeting(_ meeting: MeetingRecording, started: Bool, failed: Bool, ho
         var result = await previous?.value ?? ProcessedMeeting(status: 0, reviews: [])
         if started && finalized {
             do {
-                let result = try await HookRunner.run(session: meeting.directory, options: hooks, shutdown: shutdown)
-                run = result.speakerRun
-                if !result.complete { meeting.issues.add("Post-session hooks did not all complete; see the session's hooks directory") }
+                let hooksRun = try await HookRunner.run(session: meeting.directory, options: hooks, shutdown: shutdown)
+                if hooks.promptForSpeakers { result.reviews += hooksRun.reviews }
+                if !hooksRun.complete { meeting.issues.add("Post-session hooks did not all complete; see the session's hooks directory") }
             } catch { meeting.issues.add("Post-session hooks failed: \(error)") }
             do { try meeting.save() } catch { status = 1; diagnostic("Cannot save meeting manifest: \(error)") }
         }
         if !started { diagnostic("Recording did not start. Failure details saved to \(meeting.directory.path)/session.json") }
         else { diagnostic("Saved \(meeting.directory.path); audio \(meeting.manifest.recording), transcript \(meeting.manifest.transcription)") }
         if status == 0 && !meeting.issues.all.isEmpty { status = 2 }
-        if let run, hooks.promptForSpeakers { result.reviews.append((meeting.directory, run)) }
         result.status = status == 1 || result.status == 1 ? 1 : max(status, result.status)
         return result
     }

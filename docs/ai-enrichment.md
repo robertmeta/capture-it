@@ -41,15 +41,32 @@ The built-in hook checks the provider's supporting quote against the transcript,
 
 ## Recover a missed meeting boundary
 
-When a complete recording and timestamped transcript are available, enrichment can identify
-a closing exchange followed by the first phrase of a new meeting. It checks both quotes against
-the transcript. A topic change or a low-confidence suggestion leaves the recording together.
+After saving a complete recording and timestamped transcript, `capture-it-split` runs
+before speaker identification. It looks for distinct calls even if they follow each
+other immediately. Capture-it also checks gaps of **five minutes or more** between
+phrases against every audio channel locally. When at least 95% of the gap is quiet
+(about −46 dBFS or lower in one-second windows), the splitter gives the provider
+the duration as evidence. A fresh conversation after silence can qualify without
+a formal goodbye. Speech that resumes the prior discussion after a break can stay
+together. Each proposed cut must cite actual phrases on both sides.
 
-Open `SESSION/meetings/01`, `02`, and the following numbered folders to find the recovered
-recordings. Each contains playable audio, a manifest, and a transcript with timestamps starting
-from that part. Its `split-source.json` records the original frame range. Retrying the same split
-reuses the saved output. If a later analysis proposes a different split, capture-it reports the
-conflict and keeps the existing folders.
+For a timing-only split, run:
+
+```sh
+capture-it hooks SESSION --split-on-silence --no-ai
+```
+
+Timing-only mode cuts at the first phrase after each qualifying internal gap,
+including breaks in one meeting. Leading and trailing silence produce no cuts.
+`--no-ai` also turns off AI notes. `--no-split` processes the combined session.
+
+Open `SESSION/meetings/01`, `02`, and the following numbered folders for the
+recovered recordings. Each contains playable audio, a manifest and a transcript
+timed from the start of that part. `split-source.json` records the original frame
+range. Speaker identification, notes, custom hooks and review use each part
+individually. Retrying reuses the saved parts when the source matches.
+`enrich` can detect boundaries and generate notes using each part's existing
+speaker analysis. `--run` targets the specific analysis you selected.
 
 ## Saved recordings
 

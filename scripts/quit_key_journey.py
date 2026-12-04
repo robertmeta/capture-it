@@ -170,7 +170,9 @@ import json, os, sys, time
 from pathlib import Path
 if sys.argv[1] == "exec":
     sys.stdin.read()
-    doc = dict(meetingBoundaries=[], suggestions=[], title="Fixture", summary="Fixture notes.", decisions=[], actionItems=[], openQuestions=[])
+    schema = json.loads(Path(sys.argv[sys.argv.index("--output-schema") + 1]).read_text())
+    doc = ({"meetingBoundaries": []} if "meetingBoundaries" in schema["properties"] else
+           dict(suggestions=[], title="Fixture", summary="Fixture notes.", decisions=[], actionItems=[], openQuestions=[]))
     Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text(json.dumps(doc))
     sys.exit(0)
 def send(**event): print(json.dumps(event), flush=True)

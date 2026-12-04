@@ -27,8 +27,11 @@ Relative paths resolve in the directory where you start capture-it. Arguments
 and shell fragments are not accepted in that value; put them inside your script.
 `--hook-timeout` defaults to 900 seconds per executable with the installed
 FluidAudio helper selected, otherwise 300. The examples need Python 3, which
-the core CLI does not. FluidAudio runs first unless explicitly included at a
-chosen position in your hook list; it is then selected only once. `--no-fluid`
+the core CLI does not. The built-in splitter runs first. If it publishes parts,
+each subsequent hook receives the child session and its own output directory.
+The source hook result lists the ordered paths in `meetingDirectories`.
+FluidAudio runs before notes and custom hooks by default. Explicit placement
+selects FluidAudio once at the chosen position. `--no-fluid`
 disables automatic selection while retaining explicit hooks.
 
 ## Live question hooks

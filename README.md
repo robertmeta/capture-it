@@ -157,13 +157,17 @@ Submitting a question sends the question and finalized text from the current
 meeting to the selected provider. The provider can also receive transcript text
 during post-meeting enrichment. Capture-it sends no audio to these services.
 
-**Missed a meeting split?** During enrichment, capture-it looks for a closing
-exchange followed by a distinct opening. When both have transcript evidence,
-it writes playable sessions under `SESSION/meetings/01`, `02`, and so on.
-Each has its own audio and a transcript timed from the start of that part.
-The original stays available. Run `capture-it enrich SESSION` to check a
-previously saved meeting. Ordinary agenda changes and uncertain boundaries
-leave the recording together.
+**Forgot to press n?** After saving, the splitter checks for a new meeting before
+speaker identification. It can recognize a clear handoff between back-to-back
+calls or a fresh conversation after at least five quiet minutes. The selected
+AI sees transcript text and gap durations. Capture-it checks the audio locally.
+Each recovered meeting gets playable audio, its own transcript, speaker matches
+and notes under `SESSION/meetings/01`, `02`, and so on. You can replay the original.
+
+Run `capture-it hooks SESSION` to check a saved recording. For a timing-only split with local speaker processing, use
+`capture-it hooks SESSION --no-ai --split-on-silence`. This splits even an
+extended break in the same meeting.
+Use `--no-split` to process the combined recording.
 
 Review plays each unmatched voice and shows available suggestions. Type
 `:accept 1` to confirm, another name to change it, `:reject` to dismiss, Enter to
@@ -449,10 +453,9 @@ capture-it hooks ~/Documents/capture-it/recordings/teams-2026-11-25-01
 ```
 
 Outputs are anonymous speaker turns and a derived labeled transcript under
-`SESSION/hooks/UUID/001/`. The default per-hook timeout is 900 seconds when the
+`SESSION/hooks/UUID/NNN/` for the session being analyzed. The default per-hook timeout is 900 seconds when the
 installed helper is selected, or 300 seconds otherwise; override with
-`--hook-timeout`. FluidAudio runs before your other hooks, unless you explicitly
-include it in your chosen hook order. `--no-fluid` disables automatic selection;
+`--hook-timeout`. After splitting, FluidAudio runs before notes and custom hooks by default. `--no-fluid` disables automatic selection;
 an explicit `--hook` still runs.
 
 Mixed phrases retain their candidate speakers. Remembered names come from explicit
