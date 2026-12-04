@@ -227,10 +227,32 @@ enum SpeakerReview {
         return embedded.first.flatMap(VoiceMatching.normalized)
     }
 
+    /// Decode the preview at its source rate and channel layout for the system player.
+    private static func writePreview(source: URL, span: Range<Double>, destination: URL) throws {
+        let input = try AVAudioFile(forReading: source, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let format = input.processingFormat
+        guard let start = Int64(exactly: ceil(span.lowerBound * format.sampleRate)),
+              let end = Int64(exactly: floor(span.upperBound * format.sampleRate)),
+              start >= 0, start < end, end <= input.length else { throw HookFailure("Speaker interval exceeds source audio") }
+        var settings = format.settings
+        settings[AVLinearPCMIsNonInterleaved] = false
+        if let layout = input.fileFormat.settings[AVChannelLayoutKey] { settings[AVChannelLayoutKey] = layout }
+        let output = try AVAudioFile(forWriting: destination, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192) else {
+            throw HookFailure("Cannot allocate speaker playback buffer")
+        }
+        input.framePosition = start
+        while input.framePosition < end {
+            try input.read(into: buffer, frameCount: AVAudioFrameCount(min(Int64(buffer.frameCapacity), end - input.framePosition)))
+            guard buffer.frameLength > 0 else { throw HookFailure("Unexpected end of speaker preview") }
+            try output.write(from: buffer)
+        }
+    }
+
     private static func play(wav: URL, span: Range<Double>, terminal: SpeakerTerminal? = nil) throws {
-        let temp = files.temporaryDirectory.appendingPathComponent("capture-it-\(UUID().uuidString).wav")
+        let temp = files.temporaryDirectory.appendingPathComponent("capture-it-\(UUID().uuidString).caf")
         defer { try? files.removeItem(at: temp) }
-        try AnalysisAudio.prepare(wav: wav, destination: temp, interval: span)
+        try writePreview(source: wav, span: span, destination: temp)
         let player = try AVAudioPlayer(contentsOf: temp)
         guard player.play() else { throw HookFailure("Voice sample playback failed") }
         defer { player.stop() }

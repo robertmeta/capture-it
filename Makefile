@@ -1,4 +1,4 @@
-.PHONY: help build install setup test lint verify test-journeys test-native test-speech test-selection test-microphone test-shutdown test-keys test-meetings test-m4a test-hooks test-title build-fluid setup-fluid test-fluid test-fluid-installed test-ai test-rematch audit-public
+.PHONY: help build install setup test lint verify test-journeys test-native test-speech test-selection test-microphone test-shutdown test-keys test-meetings test-m4a test-hooks test-title build-fluid setup-fluid test-fluid test-fluid-installed test-ai test-rematch test-playback audit-public
 
 BINDIR ?= $(HOME)/bin
 # Fixture checks never invoke a configured model provider.
@@ -24,6 +24,7 @@ help:
 	@echo 'test-hooks      Real capture + local hooks, failure, timeout and cancellation'
 	@echo 'test-title      Real selected-app Accessibility title, override and hook metadata'
 	@echo 'setup-fluid     Download/build/install FluidAudio hook and offline models'
+	@echo 'test-playback   Compare terminal speaker previews with their source audio (requires build-fluid)'
 	@echo 'test-fluid      Real offline diarization through hooks (requires setup-fluid)'
 	@echo 'test-fluid-installed Verify automatic installed hook, offline inference and cancellation'
 	@echo 'audit-public    Offline tracked-file/history/ignore audit (requires Gitleaks)'
@@ -109,6 +110,9 @@ setup-fluid: build-fluid
 	install -m 755 hooks/fluidaudio "$(BINDIR)/capture-it-fluid"
 	"$(BINDIR)/capture-it-fluid" --check
 	@echo 'FluidAudio installed. Record with capture-it teams; labels run after saving. Use --no-fluid to skip.'
+
+test-playback: build build-fluid
+	python3 scripts/playback_journey.py .build/release/capture-it
 
 test-rematch: build
 	python3 scripts/rematch_journey.py .build/release/capture-it

@@ -139,7 +139,9 @@ Confirmed assignments persist. Scripts with piped input never prompt.
 
 Use `capture-it speakers SESSION` to resume. Use `--list` for IDs, names and
 example times, including speakers with too little isolated speech for playback.
-Use `--listen ID` to hear the longest isolated example. Use `--assign ID --name
+Use `--listen ID` to hear the longest isolated example. Terminal review and
+`--listen` play the selected source frames at the recording's sample rate and
+channel layout. Voice matching uses a separate 16 kHz mono copy. Use `--assign ID --name
 "Joe Smith"` to label every turn assigned to that ID, update the readable
 speaker transcript, and enroll Joe for future calls. If the session has several
 completed analyses, the CLI lists the exact `--run UUID/NNN` choices. Previously
