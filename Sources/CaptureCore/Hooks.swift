@@ -6,6 +6,7 @@ import Foundation
 public struct HookOptions: Sendable {
     public var executables: [URL]
     var agent: String?
+    var baseURL: String?
     var aiModel: String?
     var speakerRun: String?
     var home: URL?
@@ -32,6 +33,14 @@ public struct HookOptions: Sendable {
 
 /// Setup opts into the first-party hook by installing it beside the CLI.
 enum InstalledHooks {
+    static func availableAI() -> URL? {
+        if let ai = ai() { return ai }
+        // Standalone release builds stage the helper for explicit AI use.
+        guard let executable = Bundle.main.executableURL else { return nil }
+        let hook = executable.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("capture-it-query")
+        return FileManager.default.isExecutableFile(atPath: hook.path) ? hook : nil
+    }
+
     static func ai(beside executable: URL? = Bundle.main.executableURL) -> URL? {
         guard let executable else { return nil }
         let hook = executable.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("capture-it-ai")
@@ -134,8 +143,20 @@ enum HookRunner {
             } else {
                 diagnostic("Running hook \(index + 1)/\(options.executables.count): \(executable.path)")
                 let began = Date()
-                do { result = try await execute(executable: executable, input: inputURL, event: input!, output: output, timeout: options.timeout, home: options.home, agent: options.agent, model: options.aiModel, speakerRun: speakerRun, shutdown: shutdown) }
-                catch { result.status = "failed"; result.message = String(describing: error) }
+                do {
+                    result = try await execute(executable: executable, input: inputURL, event: input!, output: output,
+                                               timeout: options.timeout, home: options.home, agent: options.agent,
+                                               model: options.aiModel, baseURL: options.baseURL, speakerRun: speakerRun, shutdown: shutdown)
+                    let report = output.appendingPathComponent("meeting-boundaries.json")
+                    if result.status == "complete", executable.resolvingSymlinksInPath() == InstalledHooks.availableAI()?.resolvingSymlinksInPath(),
+                       FileManager.default.fileExists(atPath: report.path) {
+                        try MeetingSplitter.apply(session: session, transcriptDirectory: transcriptDirectory, report: report,
+                                                  cancelled: { shutdown.interrupted })
+                    }
+                } catch {
+                    result.status = shutdown.interrupted ? "interrupted" : "failed"
+                    result.message = String(describing: error)
+                }
                 result.duration = Date().timeIntervalSince(began)
             }
             if result.status == "complete", executable.resolvingSymlinksInPath() == fluid {
@@ -148,7 +169,7 @@ enum HookRunner {
         return HookRun(complete: results.allSatisfy { $0.status == "complete" }, speakerRun: speakerRun)
     }
 
-    private static func execute(executable: URL, input: URL, event: HookEvent, output: URL, timeout: Double, home: URL?, agent: String?, model: String?, speakerRun: String?, shutdown: ShutdownState) async throws -> HookResult {
+    private static func execute(executable: URL, input: URL, event: HookEvent, output: URL, timeout: Double, home: URL?, agent: String?, model: String?, baseURL: String?, speakerRun: String?, shutdown: ShutdownState) async throws -> HookResult {
         let stdout = try createPrivateFile(output.appendingPathComponent("stdout.log"))
         let stderr = try createPrivateFile(output.appendingPathComponent("stderr.log"))
         defer { try? stdout.close(); try? stderr.close() }
@@ -156,6 +177,7 @@ enum HookRunner {
         if let home { environment["CAPTURE_IT_HOME"] = home.path }
         if let agent { environment["CAPTURE_IT_AI"] = agent }
         if let model { environment["CAPTURE_IT_AI_MODEL"] = model }
+        if let baseURL { environment["CAPTURE_IT_BASE_URL"] = baseURL }
         if let speakerRun { environment["CAPTURE_IT_SPEAKER_RUN"] = speakerRun }
         else { environment.removeValue(forKey: "CAPTURE_IT_SPEAKER_RUN") }
         environment["CAPTURE_IT_EVENT"] = input.path
@@ -166,10 +188,23 @@ enum HookRunner {
         environment["CAPTURE_IT_HOOK_OUTPUT"] = output.path
         let pid = try spawn(executable: executable.path, arguments: [input.path], environment: environment,
                             stdout: stdout.fileDescriptor, stderr: stderr.fileDescriptor)
+        let result = try await wait(for: pid, executable: executable, output: output, timeout: timeout, cancelled: { shutdown.interrupted })
+        try stdout.synchronize(); try stderr.synchronize()
+        return result
+    }
+
+    static func wait(for pid: pid_t, executable: URL, output: URL, timeout: Double,
+                     observe: () throws -> Void = {}, cancelled: () -> Bool) async throws -> HookResult {
         var result = HookResult(executable: executable.path, status: "running", outputDirectory: output.path)
         let began = ContinuousClock.now
         var status: Int32 = 0
         while true {
+            do { try observe() }
+            catch {
+                _ = kill(-pid, SIGKILL)
+                while waitpid(pid, &status, 0) < 0, errno == EINTR {}
+                throw error
+            }
             let waited = waitpid(pid, &status, WNOHANG)
             if waited == pid {
                 // Hooks may not leave background descendants behind.
@@ -190,9 +225,10 @@ enum HookRunner {
             }
             let elapsed = began.duration(to: .now).components
             let elapsedSeconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-            if shutdown.interrupted || elapsedSeconds >= timeout {
-                result.status = shutdown.interrupted ? "interrupted" : "timed-out"
-                result.message = shutdown.interrupted ? "User interrupted" : "Exceeded \(timeout)s timeout"
+            let interrupted = cancelled()
+            if interrupted || elapsedSeconds >= timeout {
+                result.status = interrupted ? "interrupted" : "timed-out"
+                result.message = interrupted ? "User interrupted" : "Exceeded \(timeout)s timeout"
                 _ = kill(-pid, SIGTERM)
                 try? await Task.sleep(for: .milliseconds(200))
                 _ = kill(-pid, SIGKILL)
@@ -203,7 +239,6 @@ enum HookRunner {
             }
             try? await Task.sleep(for: .milliseconds(20))
         }
-        try stdout.synchronize(); try stderr.synchronize()
         return result
     }
 
@@ -281,7 +316,7 @@ enum HookRunner {
         return true
     }
 
-    private static func spawn(executable: String, arguments: [String], environment: [String: String], stdout: Int32, stderr: Int32, foreground: Bool = false) throws -> pid_t {
+    static func spawn(executable: String, arguments: [String], environment: [String: String], stdout: Int32, stderr: Int32, foreground: Bool = false) throws -> pid_t {
         var actions: posix_spawn_file_actions_t?
         var attributes: posix_spawnattr_t?
         func check(_ code: Int32) throws {

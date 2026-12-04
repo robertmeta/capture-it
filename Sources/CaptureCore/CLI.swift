@@ -7,6 +7,7 @@ public enum CLI {
     capture-it \(captureItVersion) — app audio + microphone, M4A + live local transcript
 
     Usage:
+      capture-it provider [codex|claude|agy|openai|off] [--ai-model MODEL] [--base-url URL] [--home DIR]
       capture-it --ai-help                     # dense operational guide for AI agents
       capture-it NAME_OR_PATTERN [NAME_OR_PATTERN ...] [record options]
       capture-it apps [--json]
@@ -17,7 +18,7 @@ public enum CLI {
       capture-it record [NAME_OR_PATTERN ... | --app NAME_OR_PATTERN] [options]
       capture-it transcribe SESSION_DIRECTORY_OR_AUDIO_FILE [--out DIRECTORY] [--locale en-US]
       capture-it hooks SESSION_DIRECTORY [--hook EXECUTABLE ...]
-      capture-it enrich SESSION_DIRECTORY [--ai codex|claude|agy] [--run UUID/NNN]
+      capture-it enrich SESSION_DIRECTORY [--ai codex|claude|agy|openai] [--run UUID/NNN]
 
       capture-it people                         # remembered names and sample counts
       capture-it speakers SESSION_DIRECTORY [--list] [--run UUID/NNN]
@@ -42,9 +43,11 @@ public enum CLI {
       --duration SECONDS     Stop automatically; otherwise q or Ctrl-C stops and saves
       --no-transcribe        Record audio without speech recognition
       --no-fluid             Skip automatic FluidAudio speaker labeling
-      --ai AGENT             AI enrichment CLI; default: codex (CAPTURE_IT_AI=off disables)
-      --ai-model MODEL       Default for Codex: gpt-6.2-sol
+      --ai AGENT             Override the saved provider (codex, claude, agy, openai, off)
+      --ai-model MODEL       Override the provider model for this run
+      --base-url URL         OpenAI-compatible API base URL (include /v1 if required)
       --no-ai                Skip AI enrichment and keep processing local
+      --query-hook EXECUTABLE  Override the executable for on-demand meeting questions
       --hook EXECUTABLE      Run after saved files finalize (repeatable; no shell)
       --hook-timeout SECONDS Per-hook limit; default: 900 with installed FluidAudio, else 300
       --title TITLE          Explicit meeting title; otherwise best-effort AX title
@@ -62,26 +65,42 @@ public enum CLI {
     After make setup, the installed FluidAudio hook runs locally after saving.
     First Ctrl-C saves audio, finishes speech, then labels; Ctrl-C again skips/cancels.
     In a terminal, n starts a new meeting recording; q saves and quits. Neither key needs Enter.
+    Press ? to type a question. Enter sends current transcript text to the question hook. Esc cancels.
     Repeated q never cancels finishing work. Escape has no stop action.
     FluidAudio runs before explicit hooks unless you place it explicitly yourself.
     Installed AI enrichment sends transcript text to the selected CLI provider.
-    Default: Codex / gpt-6.2-sol. --no-ai keeps built-in processing local.
+    First interactive use saves a provider choice. --no-ai keeps built-in processing local.
+    Enrichment recovers supported missed meeting splits under SESSION/meetings/.
     CAPTURE_IT_AGENT_BIN overrides the AI executable. No audio is attached.
     Explicit hooks run your code and may use remote agents.
     Exit: 0 complete, 1 recording/usage failure, 2 saved audio/partial transcript or output.
     """
 
     public static func run(_ arguments: [String]) async throws -> Int32 {
-        guard let first = arguments.first else { print(help); return 0 }
+        guard let first = arguments.first else {
+            _ = try AISettings.resolve(home: nil, provider: nil, model: nil, baseURL: nil, prompt: true)
+            print(help); return 0
+        }
         if arguments.contains("--ai-help") { print(aiHelp); return 0 }
         if first == "--help" || first == "-h" || arguments.dropFirst().contains("--help") { print(help); return 0 }
         if first == "--version" { print(captureItVersion); return 0 }
-        let commands: Set<String> = ["apps", "devices", "doctor", "setup-speech", "setup-accessibility", "record", "transcribe", "hooks", "enrich", "speakers", "people"]
+        let commands: Set<String> = ["provider", "apps", "devices", "doctor", "setup-speech", "setup-accessibility", "record", "transcribe", "hooks", "enrich", "speakers", "people"]
         let command = commands.contains(first) ? first : "record"
         let args = try Arguments(commands.contains(first) ? Array(arguments.dropFirst()) : arguments)
         if args.values["--home"] == "" { throw CaptureError.message("--home needs a directory") }
         let home = args.values["--home"].map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL }
         switch command {
+        case "provider":
+            try args.validate(allowed: ["--base-url", "--ai-model", "--home"], positionals: 0...1)
+            if let kind = args.positionals.first {
+                let selected = AISettings(provider: kind, model: args.values["--ai-model"], baseURL: args.values["--base-url"])
+                try selected.save(home: home)
+                diagnostic("Saved provider to \(AISettings.file(home: home).path)")
+            } else if args.values["--ai-model"] != nil || args.values["--base-url"] != nil {
+                throw CaptureError.message("Specify the provider to configure")
+            }
+            let selected = try AISettings.load(home: home) ?? AISettings(provider: "codex")
+            try json(AISettings(provider: selected.provider, model: selected.model ?? AISettings.models[selected.provider], baseURL: selected.baseURL))
         case "setup-accessibility":
             try args.validate(allowed: [])
             if MeetingObserver.requestPermission() { diagnostic("Accessibility is ready for selected-app window titles") }
@@ -105,7 +124,8 @@ public enum CLI {
             if args.flags.contains("--json") { try json(devices) }
             else { for device in devices { print("\(device.uid)\t\(device.isDefault ? "default" : "")\t\(device.name)") } }
         case "doctor":
-            try args.validate(allowed: ["--json", "--locale"])
+            try args.validate(allowed: ["--json", "--locale", "--home"])
+            let selected = try AISettings.resolve(home: home, provider: nil, model: nil, baseURL: nil, prompt: false)
             let speech = await LocalSpeech.status(locale: args.values["--locale"] ?? "en-US")
             let screenRecordingGranted = ScreenCaptureAccess.screenRecordingGranted
             if args.flags.contains("--json") {
@@ -121,9 +141,9 @@ public enum CLI {
                 try json(Report(available: speech.available, locale: speech.locale, assets: speech.assets,
                                 ready: speech.ready, accessibilityTrusted: MeetingObserver.isTrusted,
                                 screenRecordingGranted: screenRecordingGranted,
-                                fluidHook: InstalledHooks.fluid()?.path, aiHook: InstalledHooks.ai()?.path,
-                                aiAgent: ProcessInfo.processInfo.environment["CAPTURE_IT_AI"] ?? "codex",
-                                aiModel: ProcessInfo.processInfo.environment["CAPTURE_IT_AI_MODEL"] ?? "gpt-6.2-sol"))
+                                fluidHook: InstalledHooks.fluid()?.path, aiHook: InstalledHooks.availableAI()?.path,
+                                aiAgent: selected.provider,
+                                aiModel: selected.model ?? ""))
             }
             else {
                 print("macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)")
@@ -132,7 +152,7 @@ public enum CLI {
                 print("On-device speech: \(speech.ready ? "ready" : speech.assets) (\(speech.locale))")
                 print("Automatic model downloads: disabled; run setup-speech to explicitly install assets")
                 print("Accessibility for window titles: \(MeetingObserver.isTrusted ? "ready" : "not granted; run setup-accessibility or use --title")")
-                print("AI enrichment: \(InstalledHooks.ai().map { _ in "installed; defaults to Codex / gpt-6.2-sol (--no-ai to skip)" } ?? "not installed; run make install")")
+                print("AI enrichment: \(InstalledHooks.availableAI().map { _ in "installed; \(selected.provider) \(selected.model ?? "") (--no-ai to skip)" } ?? "not installed; run make install")")
                 print("FluidAudio: \(InstalledHooks.fluid().map { "installed at \($0.path); runs after saving (--no-fluid to skip)" } ?? "not installed; run make setup")")
             }
         case "people", "speakers":
@@ -178,7 +198,7 @@ public enum CLI {
             process.waitUntilExit()
             return process.terminationStatus
         case "record":
-            try args.validate(allowed: ["--format", "--home", "--no-review", "--app", "--out", "--mic", "--locale", "--duration", "--no-transcribe", "--no-fluid", "--ai", "--ai-model", "--no-ai", "--hook", "--hook-timeout", "--title"], positionals: 0...Int.max)
+            try args.validate(allowed: ["--format", "--home", "--no-review", "--app", "--out", "--mic", "--locale", "--duration", "--no-transcribe", "--no-fluid", "--base-url", "--ai", "--ai-model", "--no-ai", "--hook", "--hook-timeout", "--query-hook", "--title"], positionals: 0...Int.max)
             let hooks = try args.hookOptions(home: home)
             guard let container = RecordingContainer(rawValue: args.values["--format"] ?? "m4a") else {
                 throw CaptureError.message("--format must be m4a or wav")
@@ -206,17 +226,22 @@ public enum CLI {
                                         microphone: args.values["--mic"], locale: args.values["--locale"] ?? "en-US",
                                         transcribe: !args.flags.contains("--no-transcribe"), duration: duration,
                                         processID: targets[0].pid, hooks: hooks, title: args.values["--title"])
+            if let path = args.values["--query-hook"] {
+                options.queryHook = URL(fileURLWithPath: path).standardizedFileURL
+            } else if hooks.agent != "off" {
+                options.queryHook = InstalledHooks.availableAI()
+            }
             options.container = container
             options.targets = targets
             options.meetingStem = stems.joined(separator: "-")
             options.numberFirstMeeting = exact == nil
             return try await Sessions.record(options)
         case "transcribe":
-            try args.validate(allowed: ["--home", "--out", "--locale", "--no-review", "--no-fluid", "--ai", "--ai-model", "--no-ai", "--hook", "--hook-timeout"], positionals: 1...1)
+            try args.validate(allowed: ["--home", "--out", "--locale", "--no-review", "--no-fluid", "--base-url", "--ai", "--ai-model", "--no-ai", "--hook", "--hook-timeout"], positionals: 1...1)
             let hooks = try args.hookOptions(home: home)
             return try await Sessions.transcribe(session: URL(fileURLWithPath: args.positionals[0]), output: args.values["--out"].map { URL(fileURLWithPath: $0) }, locale: args.values["--locale"] ?? "en-US", hooks: hooks)
         case "hooks", "enrich":
-            try args.validate(allowed: ["--home", "--no-review", "--ai", "--ai-model", "--no-ai", "--hook", "--hook-timeout", "--transcript", "--no-fluid", "--run"], positionals: 1...1)
+            try args.validate(allowed: ["--home", "--no-review", "--base-url", "--ai", "--ai-model", "--no-ai", "--hook", "--hook-timeout", "--transcript", "--no-fluid", "--run"], positionals: 1...1)
             var hooks = try args.hookOptions(home: home, required: true, enrich: command == "enrich")
             if command == "enrich" {
                 guard args.values["--transcript"] == nil else { throw CaptureError.message("Use hooks --transcript to analyze a replacement transcript before enrichment") }
@@ -277,16 +302,20 @@ private struct Arguments {
         if let fluid, !executables.contains(where: { $0.resolvingSymlinksInPath() == fluid.resolvingSymlinksInPath() }) {
             executables.insert(fluid, at: 0)
         }
-        let environment = ProcessInfo.processInfo.environment
         guard !(flags.contains("--no-ai") && (values["--ai"] != nil || values["--ai-model"] != nil)) else {
             throw CaptureError.message("Use --ai or --no-ai, not both")
         }
-        let agent = flags.contains("--no-ai") ? "off" : values["--ai"] ?? environment["CAPTURE_IT_AI"] ?? "codex"
-        guard ["off", "codex", "claude", "agy"].contains(agent) else { throw CaptureError.message("--ai must be codex, claude, agy or off") }
-        let ai = agent == "off" ? nil : InstalledHooks.ai()
-        if enrich && agent == "off" { throw CaptureError.message("enrich requires an enabled AI. Use --ai codex, claude or agy") }
+        let settings = try AISettings.resolve(home: home, provider: flags.contains("--no-ai") ? "off" : values["--ai"],
+                                              model: values["--ai-model"], baseURL: values["--base-url"], prompt: true)
+        let agent = settings.provider
+        let explicitlySelected = enrich || values["--ai"] != nil || values["--ai-model"] != nil
+            || ProcessInfo.processInfo.environment["CAPTURE_IT_AI"] != nil
+            || FileManager.default.fileExists(atPath: AISettings.file(home: home).path)
+        let helper = explicitlySelected ? InstalledHooks.availableAI() : InstalledHooks.ai()
+        let ai = agent == "off" ? nil : helper
+        if enrich && agent == "off" { throw CaptureError.message("enrich requires an enabled AI. Choose a provider with capture-it provider") }
         if agent != "off", (enrich || values["--ai"] != nil || values["--ai-model"] != nil), ai == nil {
-            throw CaptureError.message("AI enrichment needs the installed capture-it-ai helper. Run make install; use --no-ai to skip.")
+            throw CaptureError.message("AI processing needs the capture-it-ai helper. Run make install.")
         }
         if let ai, !executables.contains(ai) {
             let position = fluid.flatMap { target in executables.firstIndex { $0.resolvingSymlinksInPath() == target.resolvingSymlinksInPath() } }.map { $0 + 1 } ?? 0
@@ -299,9 +328,9 @@ private struct Arguments {
         guard let timeout = Double(raw) else { throw CaptureError.message("--hook-timeout must be a positive finite number") }
         var options = HookOptions(executables: executables, timeout: timeout)
         options.home = home
-        options.agent = ai == nil ? nil : agent
-        options.aiModel = values["--ai-model"] ?? environment["CAPTURE_IT_AI_MODEL"] ?? (agent == "codex" ? "gpt-6.2-sol" : nil)
-        if options.aiModel == "" { throw CaptureError.message("--ai-model must not be empty") }
+        options.agent = agent
+        options.aiModel = settings.model
+        options.baseURL = settings.baseURL
         options.promptForSpeakers = !flags.contains("--no-review")
         try options.validate()
         return options

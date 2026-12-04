@@ -9,12 +9,19 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hooks"))
+from capture_it_providers import agent_binary, endpoint
 
 os.umask(0o077)
-kind = os.environ.get("CAPTURE_IT_AGENT")
-binary = os.environ.get("CAPTURE_IT_AGENT_BIN")
-if kind not in {"codex", "claude", "agy"} or not binary or not Path(binary).is_absolute():
-    raise SystemExit("Set CAPTURE_IT_AGENT=codex|claude|agy and CAPTURE_IT_AGENT_BIN=/absolute/path/to/the/agent")
+kind = os.environ.get("CAPTURE_IT_AGENT") or os.environ.get("CAPTURE_IT_AI")
+if kind not in {"codex", "claude", "agy", "openai"}:
+    raise SystemExit("Select an AI provider with capture-it provider or set CAPTURE_IT_AGENT.")
+binary = None if kind == "openai" else agent_binary(kind)
+if kind != "openai" and not binary:
+    raise SystemExit(f"Cannot find {kind}. Install its CLI or set CAPTURE_IT_AGENT_BIN.")
+model = os.environ.get("CAPTURE_IT_AI_MODEL") if kind == os.environ.get("CAPTURE_IT_AI") else None
 event = json.loads(Path(sys.argv[1]).read_text())
 transcript = event.get("transcript")
 if not transcript:
@@ -38,7 +45,17 @@ commands = {
     "agy": [binary, "--print", prompt, "--disable-slash-commands"],
 }
 output = Path(os.environ["CAPTURE_IT_HOOK_OUTPUT"]) / "notes.md"
-with output.open("x") as notes:
-    result = subprocess.run(commands[kind], cwd=event["sessionDirectory"], stdin=subprocess.DEVNULL, stdout=notes)
+with output.open("x") as notes, tempfile.TemporaryDirectory(prefix="capture-it-notes-") as work:
+    if kind == "openai":
+        if not model:
+            raise SystemExit("Configure an endpoint model with capture-it provider openai.")
+        for text in endpoint(prompt, model, False):
+            notes.write(text)
+        sys.exit(0)
+    command = commands[kind]
+    if model:
+        position = 2 if kind == "codex" else 1
+        command[position:position] = ["--model", model]
+    result = subprocess.run(command, cwd=work, stdin=subprocess.DEVNULL, stdout=notes)
 print(f"Agent exit {result.returncode}; notes: {output}")
 raise SystemExit(result.returncode if result.returncode >= 0 else 1)

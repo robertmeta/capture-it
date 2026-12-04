@@ -54,6 +54,10 @@ To keep Teams and Slack ready throughout the day, run:
 capture-it teams slack
 ```
 
+Press **`?` to ask about the current meeting**. Type a question and press Enter.
+The answer streams into the terminal while audio and transcription continue.
+The built-in hook shows the timestamped line it used. Esc cancels a draft.
+
 Press **`n` for a new meeting**. Capture continues into the next recording while
 FluidAudio and other configured hooks process the previous meeting in the
 background. Press **`q` to save and quit**. Both keys work without Enter.
@@ -101,8 +105,7 @@ Rebuilding or moving an ad-hoc-signed binary can require authorization again.
 Playback remains audible. ScreenCaptureKit requires a display and saves audio only.
 
 Built-in capture, transcription and FluidAudio run locally. The installed AI
-enrichment step defaults to **Codex / `gpt-6.2-sol`**, sending transcript text to
-Codex’s configured provider after saving. Use `--no-ai` to keep built-in processing
+enrichment step sends saved transcript text to your selected AI provider. Use `--no-ai` to keep built-in processing
 local. `setup-speech` contacts Apple to download assets.
 
 ### Set up automatic speaker labels
@@ -132,16 +135,35 @@ capture-it teams --no-fluid
 
 ### AI enrichment
 
-`make install` also installs the AI hook. Install and authenticate the Codex CLI
-separately. After local speaker analysis, Codex proposes speaker names with
-quoted, timestamped evidence and writes meeting notes. No audio is attached.
+On first interactive use, choose **Codex**, **Claude**, **agy**, an
+**OpenAI-compatible endpoint**, or **off**. Capture-it saves the choice in
+`config.json` under your capture home. Live questions and saved meeting
+enrichment use the same selection. CLI providers use your installed, signed-in
+client. The endpoint accepts a base URL, served model name, and optional bearer
+token in `CAPTURE_IT_API_KEY`.
 
 ```sh
-capture-it teams slack                         # default Codex / Sol enrichment
-capture-it teams slack --no-ai                 # skip the AI step
-capture-it enrich ./my-call --no-review        # enrich saved text/speakers
-capture-it enrich ./my-call --run UUID/001     # select an existing analysis
+capture-it provider                         # show the saved setting
+capture-it provider codex                   # Sol, low effort and ultrafast for live answers
+capture-it provider claude                  # Haiku
+capture-it provider agy                     # Gemini 4 Hydrogen Low
+capture-it provider openai --base-url http://localhost:8000/v1 --ai-model my-model
+capture-it teams --ai claude                # override for this meeting recording
+capture-it teams --no-ai                    # skip built-in AI for this run
+capture-it enrich ./my-call --no-review      # process a saved transcript
 ```
+
+Submitting a question sends the question and finalized text from the current
+meeting to the selected provider. The provider can also receive transcript text
+during post-meeting enrichment. Capture-it sends no audio to these services.
+
+**Missed a meeting split?** During enrichment, capture-it looks for a closing
+exchange followed by a distinct opening. When both have transcript evidence,
+it writes playable sessions under `SESSION/meetings/01`, `02`, and so on.
+Each has its own audio and a transcript timed from the start of that part.
+The original stays available. Run `capture-it enrich SESSION` to check a
+previously saved meeting. Ordinary agenda changes and uncertain boundaries
+leave the recording together.
 
 Review plays each unmatched voice and shows available suggestions. Type
 `:accept 1` to confirm, another name to change it, `:reject` to dismiss, Enter to
@@ -200,7 +222,9 @@ library. macOS may sync Documents if you have enabled iCloud Drive for it.
 
 ## Meeting controls
 
-- **n** starts the next meeting. The bottom row shows both controls. Previous
+- **?** opens a question. Enter submits the current meeting’s finalized transcript.
+  Backspace edits and Esc cancels. The answer appears above the controls.
+- **n** starts the next meeting. Previous
   meetings finish processing in order. When capture ends, the terminal reviews
   meetings in order and checks remembered voices before playing unknown ones.
   Type `:quit` to leave the rest for later. Resume any meeting with

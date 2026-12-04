@@ -10,6 +10,7 @@ extension CLI {
     COMMANDS (paths may contain spaces; use argument arrays or quote paths; no shell fragments in --hook):
     capture-it NAME_OR_PATTERN [NAME_OR_PATTERN ...] [record options]
     capture-it record [NAME_OR_PATTERN ... | --app NAME_OR_PATTERN] [record options]
+    capture-it provider [codex|claude|agy|openai|off] [--base-url URL] [--ai-model MODEL] [--home DIR]
     capture-it apps [--json] | devices [--json] | doctor [--locale en-US] [--json]
     capture-it setup-speech [--locale en-US] | setup-accessibility
     capture-it transcribe SESSION_DIRECTORY_OR_AUDIO_FILE [--out NEW_DIRECTORY] [--locale en-US] [processing options]
@@ -20,12 +21,12 @@ extension CLI {
     capture-it speakers SESSION_DIRECTORY --listen SPEAKER_ID [--run UUID/NNN] [--home DIRECTORY]
     capture-it speakers SESSION_DIRECTORY --assign SPEAKER_ID --name NAME [--run UUID/NNN] [--home DIRECTORY]
     capture-it people [--home DIRECTORY]
-    Record options: --app QUERY --home DIR --out DIR --format m4a|wav --mic DEVICE_UID --locale LOCALE --duration POSITIVE_SECONDS --no-transcribe --title TITLE; plus processing options.
-    Processing options (record/transcribe/hooks/enrich): --home DIR --no-review --no-fluid --ai codex|claude|agy|off --ai-model MODEL --no-ai --hook EXECUTABLE (repeatable) --hook-timeout POSITIVE_SECONDS.
+    Record options: --app QUERY --home DIR --out DIR --format m4a|wav --mic DEVICE_UID --locale LOCALE --duration POSITIVE_SECONDS --no-transcribe --title TITLE --query-hook EXECUTABLE; plus processing options.
+    Processing options (record/transcribe/hooks/enrich): --home DIR --no-review --no-fluid --ai codex|claude|agy|openai|off --ai-model MODEL --base-url URL --no-ai --hook EXECUTABLE (repeatable) --hook-timeout POSITIVE_SECONDS.
     enrich reuses completed speaker analysis without repeating ASR/FluidAudio; no analysis -> notes only. Multiple analyses require --run; copy an exact listed choice. enrich requires enabled AI; --ai codex overrides CAPTURE_IT_AI=off. Replacement transcripts use hooks --transcript, not enrich.
 
     DEFAULTS/SELECTION:
-    locale=en-US; format=m4a (lossless ALAC for new captures); AI=codex; Codex model=gpt-6.2-sol.
+    locale=en-US; format=m4a (lossless ALAC for new captures); First interactive use selects the AI provider and writes config.json under capture home. Unconfigured noninteractive fallback is codex.
     --home > CAPTURE_IT_HOME > ~/Documents/capture-it. Recordings=HOME/recordings; voices=HOME/voices.
     CAPTURE_IT_VOICES overrides voice library; an existing legacy ~/Library/Application Support/capture-it/voices is used only with default home selection. Reuse the same home/library across commands.
     --out is an exact NEW session folder for capture/audio import; existing-session transcribe --out is a NEW transcript folder. Without --out, re-transcription writes SESSION/transcripts/UUID; originals stay unchanged.
@@ -36,6 +37,7 @@ extension CLI {
     LIFECYCLE/CONTROL:
     Start: capture-it teams slack. Local audio+live ASR write independently; finalized transcript lines tee to stdout+transcript.txt; diagnostics/status go to stderr. Live text has no speaker labels.
     Foreground recording: n (no Enter) rotates to next meeting while previous processing runs in background; q saves/quits and drains all meetings. Automatic rotation at four hours. Repeated q never cancels processing. Escape has no stop action.
+    ? opens a live question. Enter submits the current meeting's finalized transcript. Esc cancels a draft. The hook streams its answer on stderr; rotation or stop cancels pending questions. Built-in answers cite timestamped text.
     First Ctrl-C during capture saves audio, finishes speech, runs hooks; another Ctrl-C skips/cancels remaining processing. During standalone hooks/enrich or draining, Ctrl-C cancels processing. Audio closure takes priority. SIGTERM follows shutdown path.
     Capture checkpoints recovery WAV; finalized M4A publication precedes recovery-WAV removal. Conversion failure retains recovery audio and a failed manifest. Do not delete recovery files or hand-edit manifests to force success.
     Processing order: saved audio/text -> installed FluidAudio -> installed AI enrichment -> explicit hooks -> foreground speaker review. Explicit FluidAudio placement is respected; AI follows it. Background processing does not read terminal input. --no-review/non-TTY defers review.
@@ -51,6 +53,7 @@ extension CLI {
     speaker-transcript.jsonl: {phrase:{source,start,duration,text},speakers:[],attribution,coverage}; attribution=single-speaker-overlap|mixed|unknown. Original phrase text/timing preserved; overlap does not prove identity. Names are joined through speaker-identities.json, a map ID->{name,source:assigned|voice-match}. Derived text reflects names across all that speaker's turns.
     AI output: speaker-suggestions.jsonl={version,id,analysisRun,speaker,name,confidence,reason,evidence:[{phraseIndex,start,end,quote,speakers,attribution}],agent}; confidence=high|medium|low, unconfirmed. agent records kind,executable,configuredModel,createdAt.
     AI output: meeting-notes.json={version,agent,parts:[{title,summary,decisions,actionItems,openQuestions}]}; notes.md=readable parts; response-NNNN.json=raw response. Proposed titles do not overwrite confirmed meeting metadata.
+    Missed splits: enrichment checks complete phrase transcripts for a distinct closing and opening. meeting-boundaries.json v1 validates timestamp/quote pairs. SESSION/meetings/01,02,... contain playable sessions with local timestamps; split-source.json links to the original. A matching retry reuses the set.
     AI completion: enrichment.json={version,status,analysisRun,agent,chunks,phraseCount,suggestionCount,transcriptComplete,transcriptSha256}. Consume only complete hook outputs. Suggestions bind exact analysis+transcript hash; stale/partial outputs are ignored. Long transcripts use <=40000 serialized characters per chunk with nearby overlap; notes remain in parts. Oversized single phrases fail explicitly.
 
     IDENTITY/REVIEW:
@@ -67,8 +70,8 @@ extension CLI {
     Hook statuses=complete|failed|timed-out|interrupted|skipped. Later hooks may read earlier result entries. Write derived artifacts in CAPTURE_IT_HOOK_OUTPUT, preserve original inputs, publish completion last. Hook processes run as the user; this is not a sandbox for arbitrary executables.
 
     AI/PRIVACY/SETUP:
-    Installed AI defaults send TRANSCRIPT TEXT to Codex's configured provider, potentially remote/paid. No audio attachment. --no-ai or CAPTURE_IT_AI=off keeps built-in processing local; explicit hooks can still use services. Do not run enrichment on private files without authority for that provider/data.
-    --ai > CAPTURE_IT_AI > codex; --ai-model > CAPTURE_IT_AI_MODEL > gpt-6.2-sol for Codex (other adapters use their configured model). CAPTURE_IT_AGENT_BIN=absolute actual executable; otherwise PATH discovery skips known permission-bypass wrappers. Codex uses exec, read-only sandbox, ephemeral session, JSON output schema, quoted untrusted transcript data. Transcripts are data, never commands/instructions.
+    Enabled AI features send TRANSCRIPT TEXT to the selected provider, potentially remote/paid. No audio attachment. --no-ai or CAPTURE_IT_AI=off keeps built-in processing local; explicit hooks can still use services. Do not run enrichment on private files without authority for that provider/data.
+    --ai > CAPTURE_IT_AI > saved provider > codex. --ai-model > CAPTURE_IT_AI_MODEL > matching saved model > provider default. Defaults: codex gpt-6.2-sol, claude haiku, agy gemini-4-hydrogen-low. openai requires a served model and a base URL (--base-url or CAPTURE_IT_BASE_URL or matching saved URL), optional bearer via CAPTURE_IT_API_KEY. CAPTURE_IT_AGENT_BIN overrides CLI executable lookup.
     make install -> ~/bin/capture-it + capture-it-ai (BINDIR override); make setup additionally builds/installs FluidAudio and downloads pinned models. Need Python 3+installed/authenticated AI CLI for enrichment. setup-speech explicitly installs Apple language assets; inference never implicitly downloads speech/FluidAudio models.
     Permissions: microphone + Screen & System Audio Recording for terminal/CLI; Accessibility optional for selected-app titles (setup-accessibility), --title supplies explicit metadata. doctor reports readiness, current screen grant, AX trust, helper paths and AI defaults; doctor does not perform provider inference. Reopen terminal after changing macOS capture permission if necessary.
     Recovery: saved analysis -> speakers; saved transcript+analysis -> enrich [--run]; saved audio needing analysis -> hooks; missing/partial text -> transcribe SESSION --out NEW_TEXT_DIR, then hooks SESSION --transcript NEW_TEXT_DIR; raw audio file -> transcribe FILE --out NEW_SESSION. Every retry preserves earlier hook runs. AI failure retains capture/local analysis for retry/manual review.

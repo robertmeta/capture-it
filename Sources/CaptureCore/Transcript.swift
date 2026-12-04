@@ -131,6 +131,12 @@ final class TranscriptTee: @unchecked Sendable {
     private let directory: URL
     private let issues: Issues
     private let failed = Atomic<Bool>(false)
+    // Publish the byte boundary only after the complete final line has been written.
+    private let publishedBytes = Atomic<Int>(0)
+    var querySnapshot: LiveTranscript {
+        LiveTranscript(file: directory.appendingPathComponent("transcript.txt"), bytes: publishedBytes.load(ordering: .acquiring))
+    }
+
     private var segmentCount = 0 // file worker owns; read only after join
 
     init(directory: URL, issues: Issues, stdoutFD: Int32 = STDOUT_FILENO) throws {
@@ -154,6 +160,7 @@ final class TranscriptTee: @unchecked Sendable {
                     try text.write(contentsOf: bytes)
                     try jsonl.write(contentsOf: structured)
                     try text.synchronize(); try jsonl.synchronize()
+                    publishedBytes.wrappingAdd(bytes.count, ordering: .releasing)
                     segmentCount += 1
                     screen.offer(bytes)
                 }

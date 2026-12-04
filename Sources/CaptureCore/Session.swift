@@ -14,6 +14,8 @@ public struct RecordOptions: Sendable {
     public var duration: Double?
     public var processID: pid_t?
     public var hooks: HookOptions
+    /// Executable that answers on-demand questions during foreground recording.
+    public var queryHook: URL?
     public var title: String?
     var container: RecordingContainer = .m4a
     var targets: [AppChoice] = []
@@ -60,6 +62,7 @@ func diagnostic(_ text: String) {
 public enum Sessions {
     public static func record(_ options: RecordOptions) async throws -> Int32 {
         try options.hooks.validate()
+        if let hook = options.queryHook { try HookOptions(executables: [hook]).validate() }
         let stop = StopSignal()
         let nextMeeting = Atomic<Bool>(false)
         var keys: RecordingKeys?
@@ -103,9 +106,9 @@ public enum Sessions {
             started = true
             meeting.manifest.recording = "recording"
             try meeting.save()
-            keys = RecordingKeys(shutdown: stop.state) { nextMeeting.store(true, ordering: .releasing) }
+            keys = RecordingKeys(shutdown: stop.state, hook: options.queryHook, options: options.hooks, transcript: meeting.tee) { nextMeeting.store(true, ordering: .releasing) }
             diagnostic("Recording \(targets.map(\.name).joined(separator: " + ")) + \(microphone.device.name) → \(meeting.directory.path)")
-            diagnostic("Transcription: \(meeting.manifest.transcription). \(keys == nil ? "Ctrl-C saves and quits" : "[q] Quit   [n] New meeting"). Ctrl-C again during shutdown cancels processing.")
+            diagnostic("Transcription: \(meeting.manifest.transcription). \(keys?.controls ?? "Ctrl-C saves and quits"). Ctrl-C again during shutdown cancels processing.")
             if let title = observer.snapshot.title { diagnostic("Title (\(observer.snapshot.source ?? "unknown")): \(title)") }
             else if observer.snapshot.status == "permission-required" { diagnostic("Meeting title unavailable: allow Accessibility with setup-accessibility, or supply --title") }
             let began = ContinuousClock.now
@@ -138,6 +141,7 @@ public enum Sessions {
                     }
                     let boundary = counters()
                     assembler.rotate(to: next.lane)
+                    keys?.changeMeeting(to: next.tee)
                     let prior = meeting
                     prior.manifest.stopReason = rollover ? "wav-rollover" : "new-meeting"
                     prior.manifest.inputFrames = boundary
@@ -160,6 +164,7 @@ public enum Sessions {
         }
 
         stop.state.beginDraining()
+        keys?.changeMeeting(to: nil)
         if started {
             diagnostic("Stopping capture and saving WAV…")
             meeting.manifest.recording = "stopping"
@@ -196,6 +201,7 @@ public enum Sessions {
         }
         meeting.manifest.stopReason = failed ? "capture-error" : reason
         let result = await processMeeting(meeting, started: started, failed: failed, hooks: options.hooks, shutdown: stop.state, after: processing).value
+        await keys?.finishQueries()
         keys?.stop()
         for review in result.reviews {
             if try !HookRunner.reviewIfInteractive(session: review.session, run: review.run, options: options.hooks, shutdown: stop.state) { break }

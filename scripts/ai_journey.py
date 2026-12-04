@@ -15,9 +15,11 @@ import sys
 import time
 import wave
 from speaker_review_journey import terminal_command
+from provider_journey import verify_providers
 
 
 def main():
+    sys.path.insert(0, str(Path("hooks").resolve()))
     contract = runpy.run_path("hooks/ai-enrich.py")
     assert contract["name_in_quote"]("Pat Example", "my pat.example at example.org account")
     assert contract["name_in_quote"]("Jean Luc", "I am Jean-Luc")
@@ -31,6 +33,7 @@ def main():
     bindir.mkdir()
     binary = bindir / "capture-it"
     shutil.copy2(cli, binary)
+    shutil.copy2("hooks/capture_it_providers.py", bindir)
     shutil.copy2("hooks/ai-enrich.py", bindir / "capture-it-ai")
     (bindir / "capture-it-ai").chmod(0o755)
     if fluid:
@@ -41,6 +44,7 @@ def main():
 import json,os,sys,time
 from pathlib import Path
 prompt=sys.stdin.read()
+if "--input-format" in sys.argv: prompt=json.loads(prompt)["message"]["content"]
 payload=json.loads(prompt.split("Quoted data:\\n",1)[1])
 log=Path(os.environ["FIXTURE_AGENT_LOG"])
 with log.open("a") as stream: stream.write(json.dumps({"args":sys.argv[1:],"phrases":len(payload["phrases"])})+"\\n")
@@ -54,6 +58,9 @@ for row in payload["phrases"]:
 response={"suggestions":suggestions,"title":"Fixture planning","summary":"The team reviewed the test plan.","decisions":["Review the test plan"],"actionItems":[],"openQuestions":[]}
 text=json.dumps(response)
 if "--output-last-message" in sys.argv: Path(sys.argv[sys.argv.index("--output-last-message")+1]).write_text(text)
+elif "--input-format" in sys.argv:
+ print(json.dumps({"event":"step_update","step_update":{"step_type":"agent_response","text_delta":text}}))
+ print(json.dumps({"event":"result","result":{"status":"SUCCESS","response":text}}))
 else: print(text)
 ''')
     agent.chmod(0o755)
@@ -135,6 +142,8 @@ else: print(text)
     long_meta = json.loads(next(long_session.glob("hooks/*/*/enrichment.json")).read_text())
     assert long_meta["phraseCount"] == 50 and long_meta["chunks"] >= 4
 
+    verify_providers(root, binary, session, call, env)
+
     if fluid:
         # The public file-import path also runs actual local ASR and both installed
         # hooks. Inferred outputs are derived from the ASR text, not fixture seeding.
@@ -181,7 +190,7 @@ else: print(text)
         assert any(v == {"name": "Joe Smith", "source": "voice-match"} for v in json.loads((newest / "speaker-identities.json").read_text()).values())
         assert all(hashlib.sha256(p.read_bytes()).hexdigest() == digest for p, digest in original.items())
     (root / "result.json").write_text(json.dumps({"passed": True, "realFluidAudio": fluid, "providerBoundary": "deterministic CLI", "originalsPreserved": True}) + "\n")
-    print(f"passed: default Codex/Sol, explicit disable, saved-session enrichment, notes, failure/timeout preservation" +
+    print(f"passed: default Codex/Sol, provider selection and persistence, loopback HTTP enrichment and streaming, explicit disable, saved-session enrichment, notes, failure/timeout preservation" +
           (", real FluidAudio, evidence, reject/accept, full-file relabeling, sample enrollment, resume and future voice recognition" if fluid else "") + f"; artifacts {root}")
 
 

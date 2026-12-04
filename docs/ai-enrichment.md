@@ -1,33 +1,55 @@
 # AI enrichment and speaker suggestions
 
-The installed CLI saves audio and transcribes locally, runs FluidAudio to label
-and match voices, then runs AI enrichment through **Codex / `gpt-6.2-sol`**.
-The AI reads transcript text and returns suggested names, a proposed meeting
-title, a summary, decisions, action items and open questions. It does not receive
-audio attachments. Its configured provider may be remote or paid.
+## Choose a provider
 
-`make install` installs `capture-it-ai` beside the CLI. Python 3 and an installed,
-authenticated Codex CLI must be available to run enrichment. `make setup` also
-installs FluidAudio and its local models. Capture and saved audio do not depend
-on the AI succeeding. A missing CLI, invalid response, timeout or cancellation
-leaves the recording and prior processing intact, with details in private hook
-logs. A processing failure returns exit 2. No transcript means no AI request.
+On the first interactive recording or enrichment run, capture-it asks which provider to use. The same selection answers live questions and processes each saved meeting. Both operations send transcript text. Audio capture, transcription and FluidAudio speaker labeling run locally.
+
+To change the saved choice or see it from another terminal, use:
 
 ```sh
-capture-it teams slack                      # Codex / Sol after each saved meeting
-capture-it teams slack --no-ai              # built-in processing stays local
-capture-it teams --ai-model gpt-6.2-sol
-CAPTURE_IT_AI=off capture-it teams slack    # persistent opt-out via your environment
+capture-it provider claude
+capture-it provider
+capture-it provider openai --base-url http://127.0.0.1:8080/v1 --ai-model YOUR_SERVED_MODEL
+capture-it provider off
 ```
 
-Use `CAPTURE_IT_AGENT_BIN=/absolute/path/to/codex` to select an executable.
-The resolver skips wrappers that inject permission-bypass flags; point overrides
-at the actual CLI executable. `CAPTURE_IT_AI_MODEL` changes the default model. `--ai codex|claude|agy` selects
-another supported CLI adapter; the latter two use their own configured model
-unless you supply `--ai-model`. `CAPTURE_IT_AI` selects the default adapter or
-`off`. Explicit command options take precedence. Core builds without the
-installed AI helper do not discover it automatically; explicit AI requests
-require `make install`.
+| Provider | Default model | Live questions |
+| --- | --- | --- |
+| `codex` | `gpt-6.2-sol` | Low reasoning effort, ultrafast tier for the default model |
+| `claude` | `haiku` | Low effort |
+| `agy` | `gemini-4-hydrogen-low` | Low reasoning model |
+| `openai` | Supply `--ai-model` | Uses the endpoint's streaming Chat Completions API |
+| `off` | — | Disables the built-in AI |
+
+Haiku targets low-latency questions, and Google positions Hydrogen for rapid everyday execution. You can override either choice with `--ai-model`. [Claude model guide](https://platform.claude.com/docs/en/about-claude/models/choosing-a-model) · [Google Antigravity model guide](https://antigravity.google/blog/gemini-4-neon-in-google-antigravity/)
+
+`make install` installs the Python 3 helper beside capture-it. For a CLI provider, install and authenticate its CLI. `CAPTURE_IT_AGENT_BIN=/absolute/path/to/executable` selects a specific binary. The resolver skips wrappers that inject permission-bypass flags. For an OpenAI-compatible provider, supply its base URL, including any required `/v1` prefix. The helper appends `/chat/completions`. Set `CAPTURE_IT_API_KEY` in the environment when the server requires bearer authentication.
+
+The private `config.json` in the capture home stores the provider, model override and endpoint URL. The default home is `~/Documents/capture-it`. Use `--home` or `CAPTURE_IT_HOME` to choose a different one. A noninteractive invocation with no choice configured uses Codex. Command options override environment settings, which override the saved choice. In particular, `--ai`, `--ai-model` and `--base-url` apply to one invocation. The corresponding environment variables are `CAPTURE_IT_AI`, `CAPTURE_IT_AI_MODEL` and `CAPTURE_IT_BASE_URL`.
+
+```sh
+capture-it teams --ai agy
+capture-it teams --no-ai
+CAPTURE_IT_AI=claude capture-it enrich ./my-call --no-review
+```
+
+## Questions during a meeting
+
+Press **?** in the recording terminal, type a question and press **Enter**. **Esc** cancels the draft. The provider gets the question and the current meeting's finalized transcript lines as of submission. Speech recognition can lag behind what you just heard. If the transcript is still empty, wait for its first line and ask again.
+
+The built-in hook checks the provider's supporting quote against the transcript, shows the timestamped passage and displays the answer as text arrives. It reports when the transcript does not establish an answer. Questions run one at a time, with a 30-second timeout. Starting the next meeting or stopping recording cancels an outstanding question. You can supply your own executable with `--query-hook`. [Live question hook format](hooks.md#live-question-hooks)
+
+## Recover a missed meeting boundary
+
+When a complete recording and timestamped transcript are available, enrichment can identify
+a closing exchange followed by the first phrase of a new meeting. It checks both quotes against
+the transcript. A topic change or a low-confidence suggestion leaves the recording together.
+
+Open `SESSION/meetings/01`, `02`, and the following numbered folders to find the recovered
+recordings. Each contains playable audio, a manifest, and a transcript with timestamps starting
+from that part. Its `split-source.json` records the original frame range. Retrying the same split
+reuses the saved output. If a later analysis proposes a different split, capture-it reports the
+conflict and keeps the existing folders.
 
 ## Saved recordings
 
@@ -100,8 +122,9 @@ provenance; the human reviewer still decides whether the inference is correct.
 Only completed hook results with matching analysis and transcript hashes are
 offered during review. Old, partial and stale outputs are preserved but ignored.
 
-Codex runs in noninteractive, ephemeral, read-only mode from a temporary directory
-with a JSON output schema. The other adapters use their existing print modes.
+For saved-session enrichment, Codex runs in ephemeral, read-only mode from a temporary directory
+with a JSON output schema. Claude and agy run in noninteractive mode, and an
+OpenAI-compatible endpoint receives a Chat Completions request.
 Transcript text is quoted as untrusted data and never interpreted as commands.
 The ordinary hook timeout and process-group cancellation cover the AI and its
 children. These are trusted executables, not a filesystem sandbox for arbitrary
@@ -117,8 +140,8 @@ jq -c 'select(.confidence == "high") | {speaker, name, evidence}' \
   "$AI_OUTPUT/speaker-suggestions.jsonl"
 ```
 
-`make verify` tests the AI contract using a deterministic local CLI, without a
-provider request. After building the FluidAudio helper, `make test-ai` exercises
+`make verify` exercises provider selection, saved notes and streaming responses
+with local CLI and HTTP fixtures. After building the FluidAudio helper, `make test-ai` exercises
 real local diarization, M4A review, rejection, confirmation, persistence,
 enrollment and future matching with synthetic voices. Provider inference and
 authentication are separate from these fixture checks.

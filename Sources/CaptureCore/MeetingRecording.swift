@@ -9,7 +9,7 @@ final class MeetingRecording: @unchecked Sendable {
     let issues = Issues()
     var manifest: Manifest
     private var recognizers: [RecognitionWorker] = []
-    private var tee: TranscriptTee?
+    private(set) var tee: TranscriptTee?
     private let container: RecordingContainer
     private var warned: Set<String> = []
 

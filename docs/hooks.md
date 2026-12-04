@@ -1,4 +1,4 @@
-# Post-session hooks
+# Capture hooks
 
 The first-party [FluidAudio offline hook](fluid-audio-hook.md) adds anonymous
 speaker turns and conservative labels after recording. Its code/model setup is
@@ -7,7 +7,7 @@ optional and explicit; it uses the same executable contract described below.
 Hooks let a terminal program process the saved audio, or the audio and transcript.
 Your hooks are explicit executable files. After `make setup`, the first-party
 `capture-it-fluid` installed beside the CLI is selected automatically; use
-`--no-fluid` to skip it. The installed `capture-it-ai` follows FluidAudio by default using Codex / Sol.
+`--no-fluid` to skip it. The installed `capture-it-ai` follows FluidAudio and uses the selected provider.
 Use `--no-ai` to skip it. Arbitrary plugins and agents are never discovered.
 
 ```sh
@@ -31,7 +31,22 @@ the core CLI does not. FluidAudio runs first unless explicitly included at a
 chosen position in your hook list; it is then selected only once. `--no-fluid`
 disables automatic selection while retaining explicit hooks.
 
-## Handoff
+## Live question hooks
+
+Use `capture-it teams --query-hook /path/to/answer` to handle **?** in the recording terminal. The executable runs when you submit a question. Its first argument is the absolute path of a private UTF-8 JSON file containing the current meeting's transcript through the last finalized line.
+
+```json
+{
+  "version": 1,
+  "event": "meeting-question",
+  "question": "Who owns the release?",
+  "transcript": "[00:00:09.000] Priya owns the release.\n"
+}
+```
+
+Write plain UTF-8 answer text to stdout. Flush each chunk to make it visible while work continues. Write a brief error to stderr and exit nonzero if the question fails. The answer limit is 16 KiB. Capture continues during the query and the recording's transcript output stays separate. The hook has 30 seconds to finish. Meeting rotation and shutdown cancel the hook's process group. Capture-it removes the temporary question files after completion. [Built-in providers and settings](ai-enrichment.md#choose-a-provider)
+
+## Post-session handoff
 
 Capture finalizes the audio and finishes its transcription attempt before hooks run.
 Hooks run sequentially in the selected order, in their own processes. Neither the agent
@@ -133,32 +148,18 @@ not a sandbox or a guarantee against a hook intentionally changing its inputs.
 
 The installed [AI enrichment hook](ai-enrichment.md) produces validated speaker
 suggestions and notes, then foreground review can confirm and enroll a voice.
-It defaults to Codex / `gpt-6.2-sol`; `--no-ai` disables it.
+Use `capture-it provider` to inspect the saved selection and `--no-ai` to skip automatic AI processing.
 
 ## Terminal AI example
 
-The [agent notes example](../examples/hooks/agent-notes.py) supports the locally
-verified print/exec modes of agy, Claude Code and Codex. It passes transcript
-text and an audio reference, then writes `notes.md` in the hook's output directory.
-It does not attach or upload audio bytes. A terminal coding agent is not assumed
-to implement an audio decoder, speech recognizer or speaker diarizer.
+The sample hook uses the selected CLI or OpenAI-compatible endpoint and writes `notes.md` to its private hook output directory. Run it from a checkout containing its sibling provider module. [Agent notes example](../examples/hooks/agent-notes.py)
 
 ```sh
-CAPTURE_IT_AGENT=codex \
-CAPTURE_IT_AGENT_BIN=/absolute/path/to/codex \
+capture-it provider claude
 capture-it teams --hook ./examples/hooks/agent-notes.py --hook-timeout 900
 ```
 
-For the other agents, choose `CAPTURE_IT_AGENT=claude` or `CAPTURE_IT_AGENT=agy`
-and the corresponding executable. Use the actual installed CLI binary; wrappers
-can add update or permission behavior. The example adds no permission-bypass
-flags. Your agent's authentication and provider configuration still apply.
-
-Running this example sends transcript text to that agent's configured model
-provider, which may be remote or paid. Choose it explicitly for the data and
-account you intend to use. No agent example or model-backed request is run by
-capture-it's tests; tests use local deterministic executables. The small notes
-example accepts up to 100 KB of text; longer sessions need a chunking hook.
+To give this explicit hook a different provider, set `CAPTURE_IT_AGENT`. Use `CAPTURE_IT_AGENT_BIN` for an executable override with a CLI provider. The selected provider receives transcript text and may incur charges.
 
 For an audio-only pipeline, write a hook that invokes your chosen audio analysis
 tool using `CAPTURE_IT_AUDIO`. For combined processing, use both that file and the

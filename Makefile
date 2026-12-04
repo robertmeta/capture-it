@@ -31,12 +31,15 @@ help:
 
 build:
 	swift build -c release
+	install -m 755 hooks/ai-enrich.py .build/release/capture-it-query
+	install -m 644 hooks/capture_it_providers.py .build/release/
 	codesign --force --sign - --identifier com.robertmeta.capture-it .build/release/capture-it
 
 install: build
 	mkdir -p "$(BINDIR)"
 	install -m 755 .build/release/capture-it "$(BINDIR)/capture-it"
 	install -m 755 hooks/ai-enrich.py "$(BINDIR)/capture-it-ai"
+	install -m 644 hooks/capture_it_providers.py "$(BINDIR)/"
 	@printf 'Installed %s\n' "$(BINDIR)/capture-it"
 
 setup: install setup-fluid
@@ -50,6 +53,7 @@ lint:
 test-journeys: build
 	python3 scripts/journey.py .build/release/capture-it
 	python3 scripts/ai_journey.py .build/release/capture-it
+	python3 scripts/split_journey.py .build/release/capture-it
 
 test-native: build
 	python3 scripts/native_journey.py .build/release/capture-it
