@@ -175,7 +175,7 @@ else: print(text)
         # Invalid enrichment never replaces the existing validated proposals.
         assert "Suggestion 1" in call("speakers", session, "--list", "--run", fresh_run).stdout
         logs = terminal_command([str(binary), "speakers", str(session), "--run", fresh_run],
-                                [(b"Who is ", b":accept\n"), (b"Who is ", b"\x03")], root / "accept-cancel.log", env)
+                                [(b"Who is ", b":replay\n"), (b"Who is ", b":accept\n"), (b"Who is ", b"\x03")], root / "accept-cancel.log", env)
         assert "Joe Smith" in logs
         ids = json.loads((fresh / "speaker-identities.json").read_text())
         assert list(ids.values()) == [{"name": "Joe Smith", "source": "assigned"}]

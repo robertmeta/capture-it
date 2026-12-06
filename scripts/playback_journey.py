@@ -98,9 +98,15 @@ def journey(cli, root, installed):
             if mode == "listen":
                 args.extend(["--listen", "S1"])
             else:
-                replies.append((b"Who is S1?", b":quit\n"))
+                for _ in range(2):
+                    replies.extend([(b"Who is S1?", b":replay\n"), (inspect_preview, b"")])
+                replies.append((b"Who is S1?", b"Casey Example\n"))
             terminal_command(args, replies, root / f"{rate}-{mode}.log", env)
-            assert played and not played[0].exists(), "Preview not cleaned up"
+            assert len(played) == (3 if mode == "review" else 1)
+            assert all(not clip.exists() for clip in played), "Preview not cleaned up"
+            if mode == "review":
+                identities = json.loads((analysis / "speaker-identities.json").read_text())
+                assert identities == {"S1": {"name": "Casey Example", "source": "assigned"}}
         assert hashlib.sha256(source.read_bytes()).digest() == original
     print("passed: terminal listen and interactive review preserve source frames, channel layout, sample rate and timing for ALAC fixtures")
 

@@ -164,4 +164,4 @@ struct Manifest: Codable {
     var meeting: MeetingMetadata? = nil
 }
 
-public let captureItVersion = "0.10.1"
+public let captureItVersion = "0.11.0"

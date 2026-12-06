@@ -94,6 +94,7 @@ shows the proposed name, confidence, reason and exact timestamped quotations.
 Multiple candidates remain separate suggestions. A mentioned name is only a
 clue; it does not establish that the person speaking has that name.
 
+- Type `:replay` to hear the current sample again while deciding.
 - Type `:accept 1` to confirm suggestion 1. `:accept` also works for a sole suggestion.
 - Type a name to replace a proposal.
 - Type `:reject` to dismiss the displayed proposals, then name or skip the voice.

@@ -67,12 +67,17 @@ enum SuggestionReview {
 
     struct Answer { let name: String; let accepted: SpeakerSuggestion? }
 
-    static func ask(speaker: String, proposals: [SpeakerSuggestion], output: URL, terminal: SpeakerTerminal) throws -> Answer? {
+    static func ask(speaker: String, proposals: [SpeakerSuggestion], output: URL, terminal: SpeakerTerminal,
+                    replay: () throws -> Void) throws -> Answer? {
         var remaining = proposals
         describe(remaining)
         while !terminal.cancelled {
             if !remaining.isEmpty { print("Type :accept NUMBER to confirm, :reject to dismiss suggestions, a name to change, Enter to skip, or :quit.") }
             guard let answer = try terminal.name(for: speaker), answer != ":quit" else { return nil }
+            if answer == ":replay" {
+                try replay()
+                continue
+            }
             if answer == ":reject", !remaining.isEmpty {
                 try decide(remaining, status: "rejected", output: output)
                 remaining = []
@@ -89,7 +94,7 @@ enum SuggestionReview {
                 return Answer(name: accepted.name, accepted: accepted)
             }
             if answer.hasPrefix(":") && answer != "" {
-                print("Use a name, :accept NUMBER, :reject, Enter, or :quit.")
+                print("Use a name, :replay, :accept NUMBER, :reject, Enter, or :quit.")
                 continue
             }
             return Answer(name: answer, accepted: nil)

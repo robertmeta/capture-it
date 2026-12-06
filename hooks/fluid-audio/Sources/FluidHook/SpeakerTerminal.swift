@@ -21,7 +21,7 @@ final class SpeakerTerminal {
     deinit { close(input) }
 
     func name(for id: String) throws -> String? {
-        print("Who is \(id)? ", terminator: "")
+        print("Who is \(id)? (:replay to hear again) ", terminator: "")
         var line = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         var descriptor = pollfd(fd: input, events: Int16(POLLIN), revents: 0)

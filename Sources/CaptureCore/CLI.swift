@@ -28,7 +28,7 @@ public enum CLI {
 
     Naming a speaker saves local voice samples for recognition in future recordings.
     After record or hooks, a foreground terminal plays unmatched voices for naming.
-    Enter skips, :quit finishes, and speakers SESSION resumes. --list prints the IDs.
+    Type :replay to hear the sample again. Enter skips, :quit finishes, and speakers SESSION resumes. --list prints the IDs.
     Use --home with record, transcribe, hooks, speakers or people.
 
     Record options:

@@ -182,8 +182,8 @@ audio, transcripts and completed voice analysis.
 
 After saving a call, capture-it checks for remembered voices. In a foreground
 terminal it plays one example for each unmatched speaker and asks for a name.
-Enter a name to save it, press Enter to skip that speaker, or type `:quit` to
-finish. Ctrl-C also ends the review. The recording and confirmed names are
+Type `:replay` and press Enter to hear the same sample again as often as you need.
+Enter a name to save it, press Enter on a blank line to skip, or type `:quit` to finish. Ctrl-C also ends the review. The recording and confirmed names are
 already saved. Use `--no-review` to keep automatic matching and skip the prompts.
 
 To record raw audio now and review it later, use the session path printed when

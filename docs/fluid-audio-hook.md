@@ -132,7 +132,7 @@ After recording or running `capture-it hooks SESSION`, a foreground terminal
 reviews completed meetings in order. Before playback it checks an eligible
 unknown voice against the current library, including names just confirmed in
 an earlier meeting. It skips assigned and voice-matched IDs, plays a clip
-of each remaining voice with an isolated sample, and asks for a name. Enter
+of each remaining voice with an isolated sample, and asks for a name. Type `:replay` and press Enter to repeat that sample. A blank line
 skips a speaker, while `:quit`, Ctrl-D at an empty prompt, or Ctrl-C ends review.
 Confirmed assignments persist. Scripts with piped input never prompt.
 `--no-review` on record or hooks skips this dialogue.

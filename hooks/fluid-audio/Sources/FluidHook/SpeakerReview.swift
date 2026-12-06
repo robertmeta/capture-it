@@ -126,9 +126,14 @@ enum SpeakerReview {
                         continue
                     }
                 }
-                print("Playing \(id)…")
-                try play(wav: wav, span: first, terminal: terminal)
-                guard !terminal.cancelled, let answer = try SuggestionReview.ask(speaker: id, proposals: suggestions[id] ?? [], output: output, terminal: terminal) else { finished = false; break }
+                func playSample() throws {
+                    print("Playing \(id)…")
+                    try play(wav: wav, span: first, terminal: terminal)
+                }
+                try playSample()
+                guard !terminal.cancelled, let answer = try SuggestionReview.ask(
+                    speaker: id, proposals: suggestions[id] ?? [], output: output, terminal: terminal, replay: playSample
+                ) else { finished = false; break }
                 if answer.name.isEmpty { continue }
                 try await assign(answer.name, speaker: id, output: output, wav: wav, spans: spans, revision: revision, makeManager: makeManager)
                 if let accepted = answer.accepted { try SuggestionReview.decide([accepted], status: "accepted", output: output) }
